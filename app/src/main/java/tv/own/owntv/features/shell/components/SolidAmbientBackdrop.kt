@@ -1,14 +1,11 @@
 package tv.own.owntv.features.shell.components
 
 import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
@@ -32,33 +29,26 @@ fun SolidAmbientBackdrop(
     if (!glowEnabled || glass.enabled || tv.own.owntv.ui.theme.LocalStagePalette.current.isLight) return
 
     val primary = tv.own.owntv.ui.theme.stageAccent.accent
-    val transition = if (pulseEnabled) rememberInfiniteTransition(label = "solidAmbientPulse") else null
-    val ringScale = transition?.animateFloat(
-        initialValue = 0.92f,
-        targetValue = 1.06f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 6_000, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Reverse,
-        ),
-        label = "solidAmbientRingScale",
-    )
-    val ringPresence = transition?.animateFloat(
-        initialValue = 0.38f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 6_000, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Reverse,
-        ),
-        label = "solidAmbientRingPresence",
-    )
-    val scale by ringScale ?: androidx.compose.runtime.remember { androidx.compose.runtime.mutableFloatStateOf(1f) }
-    val presence by ringPresence ?: androidx.compose.runtime.remember { androidx.compose.runtime.mutableFloatStateOf(1f) }
+    // Where the ring is in its swell, eased: 0 = smallest and faintest, 1 = largest and fullest. It is
+    // stepped like OwnTVSpinner rather than animated every frame: this Canvas covers the whole screen,
+    // so each change redraws the window, and per frame that kept the GPU busy for as long as the browse
+    // UI showed. Only the draw phase reads it, so a step costs one redraw and no recomposition.
+    val swell = remember { mutableFloatStateOf(0f) }
+    if (pulseEnabled) {
+        LaunchedEffect(Unit) {
+            val startedAt = System.nanoTime()
+            while (true) {
+                swell.floatValue = pulseSwell((System.nanoTime() - startedAt) / 1_000_000L)
+                kotlinx.coroutines.delay(PULSE_STEP_MS)
+            }
+        }
+    }
 
     Canvas(modifier = modifier) {
         val center = Offset(size.width * 0.54f, size.height * 0.45f)
         val glowRadius = size.minDimension * 0.46f
         // A cached gradient image, not a brush: a screen-sized gradient is the costliest draw on
-        // low-end TV GPUs, and the pulse below redraws this every frame (see GradientTextures.kt).
+        // low-end TV GPUs, and the pulse below redraws this on every step (see GradientTextures.kt).
         drawRadialGlow(
             colors = listOf(
                 primary.copy(alpha = 0.14f),
@@ -69,6 +59,9 @@ fun SolidAmbientBackdrop(
             radius = glowRadius,
         )
         if (pulseEnabled) {
+            val swellNow = swell.floatValue
+            val presence = 0.38f + (1f - 0.38f) * swellNow
+            val scale = 0.92f + (1.06f - 0.92f) * swellNow
             drawCircle(
                 color = primary.copy(alpha = 0.20f * presence),
                 radius = size.minDimension * 0.34f * scale,
@@ -77,4 +70,16 @@ fun SolidAmbientBackdrop(
             )
         }
     }
+}
+
+/** One way of the swell; it then runs back the same way, as the reversing animation it replaces did. */
+private const val PULSE_HALF_MS = 6_000L
+
+/** Ten redraws a second instead of the display's 60; the ring moves a pixel or two per step. */
+private const val PULSE_STEP_MS = 100L
+
+/** The eased swell [elapsedMs] into the pulse: 0 → 1 over [PULSE_HALF_MS], then back to 0. */
+internal fun pulseSwell(elapsedMs: Long): Float {
+    val t = (elapsedMs % (PULSE_HALF_MS * 2)).toFloat() / PULSE_HALF_MS
+    return FastOutSlowInEasing.transform(if (t <= 1f) t else 2f - t)
 }
