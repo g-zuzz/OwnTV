@@ -87,9 +87,9 @@ internal fun ProgrammeStripCanvas(
     val timeStyle = tv.own.owntv.ui.theme.stageText(14, 400).copy(fontFeatureSettings = "tnum", textDirection = TextDirection.Content)
     val formatTime = rememberSystemTimeFormatter()
     val rangeTemplate = stringResource(R.string.content_live_time_range_plain)
-    val labels = remember(programmes, formatTime, rangeTemplate) {
-        programmes.map { String.format(java.util.Locale.ROOT, rangeTemplate, formatTime(it.startMs), formatTime(it.stopMs)) }
-    }
+    // Each cell's time, formatted the first time the cell is drawn and kept: a row holds up to a
+    // week or two of programmes and only the few in view are ever drawn.
+    val labels = remember(programmes, formatTime, rangeTemplate) { arrayOfNulls<String>(programmes.size) }
     val recRed = Color(0xFFFF5B5B)
     val textColor = tv.own.owntv.ui.theme.StageColors.Text
     val dimColor = tv.own.owntv.ui.theme.StageColors.Dim
@@ -178,7 +178,9 @@ internal fun ProgrammeStripCanvas(
             if (p.id in catchupIds) glyph(OwnTVIcon.REWIND, iconColor)
             val timeW = (x + w - 14 * px - cx).toInt()
             if (timeW > 4) {
-                val time = measurer.measure(labels[i], timeStyle.copy(color = smallColor), overflow = TextOverflow.Ellipsis, maxLines = 1, softWrap = false, constraints = Constraints(maxWidth = timeW))
+                val label = labels[i] ?: String.format(java.util.Locale.ROOT, rangeTemplate, formatTime(p.startMs), formatTime(p.stopMs))
+                    .also { labels[i] = it }
+                val time = measurer.measure(label, timeStyle.copy(color = smallColor), overflow = TextOverflow.Ellipsis, maxLines = 1, softWrap = false, constraints = Constraints(maxWidth = timeW))
                 drawText(time, topLeft = Offset(cx, lineTop))
             }
         }
