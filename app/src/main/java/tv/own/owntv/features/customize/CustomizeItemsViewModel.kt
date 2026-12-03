@@ -134,24 +134,27 @@ class CustomizeItemsViewModel(
         else cust.categoryNames[ci.contextKey] ?: "" // will be set from outside (the row's displayName)
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), "")
 
-    /** Paged items in this category, with customizations applied (display names, hidden state). */
-    private val allItems: Flow<PagingData<CustomizeItemRow>> = combine(_catInfo, hasOrder, customizeForItems) { ci, ordered, cust ->
-        Triple(ci, ordered, cust)
-    }.flatMapLatest { (ci, ordered, cust) ->
+    /** Paged items in this category as the provider names them. A new Pager starts only when the
+     *  category or its manual order changes, never on a hide or rename. */
+    private val allItems: Flow<PagingData<CustomizeItemRow>> = combine(_catInfo, hasOrder) { ci, ordered ->
+        ci to ordered
+    }.flatMapLatest { (ci, ordered) ->
         if (ci == null) flowOf(PagingData.empty())
         else {
             Pager(PagingConfig(pageSize = 60)) { pagingSource(ci.categoryId, ci, ordered) }
                 .flow
                 .map { pagingData ->
                     pagingData.map { entity ->
-                        mapToRow(entity, ci.mediaType, cust)
+                        mapToRow(entity, ci.mediaType)
                     }
                 }
         }
     }.cachedIn(viewModelScope)
 
-    val items: Flow<PagingData<CustomizeItemRow>> = combine(allItems, _visibilityFilter) { pagingData, filter ->
-        pagingData.filter { filter.accepts(it.hidden) }
+    /** The rows with customizations applied (display names, hidden state) over the pages already
+     *  loaded: a hide or rename re-maps them in place, so a row far down keeps its place and focus. */
+    val items: Flow<PagingData<CustomizeItemRow>> = combine(allItems, customizeForItems, _visibilityFilter) { pagingData, cust, filter ->
+        pagingData.map { it.customized(cust) }.filter { filter.accepts(it.hidden) }
     }.cachedIn(viewModelScope)
 
     fun setVisibilityFilter(filter: CustomizeVisibilityFilter) {
@@ -320,11 +323,11 @@ class CustomizeItemsViewModel(
         }
     }
 
-    /** Maps one entity (any media type) to [CustomizeItemRow] with customizations applied. */
+    /** Maps one entity (any media type) to [CustomizeItemRow] as the provider names it; [customized]
+     *  applies the customizations. */
     private fun mapToRow(
         entity: Any,
         mediaType: MediaType,
-        cust: tv.own.owntv.core.customize.SectionCustomizations,
     ): CustomizeItemRow {
         val name: String
         val itemId: Long
@@ -354,11 +357,17 @@ class CustomizeItemsViewModel(
             key = key,
             itemId = itemId,
             originalName = name,
-            displayName = cust.itemNames[key] ?: name,
-            hidden = key in cust.hiddenItems,
-            renamed = key in cust.itemNames,
+            displayName = name,
+            hidden = false,
+            renamed = false,
         )
     }
+
+    private fun CustomizeItemRow.customized(cust: tv.own.owntv.core.customize.SectionCustomizations) = copy(
+        displayName = cust.itemNames[key] ?: originalName,
+        hidden = key in cust.hiddenItems,
+        renamed = key in cust.itemNames,
+    )
 
     // --- Mutations ---
 
