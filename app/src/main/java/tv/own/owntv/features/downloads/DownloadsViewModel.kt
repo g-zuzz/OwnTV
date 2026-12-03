@@ -12,6 +12,7 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOf
@@ -34,6 +35,7 @@ import tv.own.owntv.core.model.MediaType
 import tv.own.owntv.core.settings.SettingsRepository
 import tv.own.owntv.core.categorylock.PlayingFileCategory
 import tv.own.owntv.core.categorylock.anyLockSealed
+import tv.own.owntv.core.util.throttleLatest
 import tv.own.owntv.player.OwnTVPlayer
 
 /** Lists the active profile's downloads and plays completed ones from local storage. */
@@ -80,16 +82,29 @@ class DownloadsViewModel(
             if (pid < 0) {
                 flowOf(emptyList())
             } else {
+                // The list re-emits on every progress tick. Which rows are hidden changes only with the
+                // rows themselves or the customizations, so the per-row lookups run again only then.
+                // Kept for this collection only: opening the screen again looks the titles up afresh.
+                var hiddenFor: List<Any?>? = null
+                var hiddenIds: Set<Long> = emptySet()
                 combine(
-                downloadDao.observeForProfile(pid),
-                customize.observeVisible(pid, MediaType.MOVIE),
-                customize.observeVisible(pid, MediaType.SERIES),
-                profileDao.observeById(pid),
-                customize.anyLockSealed(pid),
-            ) { list, custMovie, custSeries, profile, anySealed ->
-                val noSeals = !anySealed && custMovie.sealedCategoryIds.isEmpty() && custSeries.sealedCategoryIds.isEmpty()
-                if (custMovie.hiddenItems.isEmpty() && custSeries.hiddenItems.isEmpty() && noSeals && profile?.isKids != true) list
-                else list.filterNot { isHidden(it, custMovie, custSeries, profile?.isKids == true, anySealed) }
+                    downloadDao.observeForProfile(pid),
+                    customize.observeVisible(pid, MediaType.MOVIE),
+                    customize.observeVisible(pid, MediaType.SERIES),
+                    profileDao.observeById(pid),
+                    customize.anyLockSealed(pid),
+                ) { list, custMovie, custSeries, profile, anySealed ->
+                    val noSeals = !anySealed && custMovie.sealedCategoryIds.isEmpty() && custSeries.sealedCategoryIds.isEmpty()
+                    val kids = profile?.isKids == true
+                    if (custMovie.hiddenItems.isEmpty() && custSeries.hiddenItems.isEmpty() && noSeals && !kids) list
+                    else {
+                        val inputs = listOf(list.map { it.id }, custMovie, custSeries, kids, anySealed)
+                        if (inputs != hiddenFor) {
+                            hiddenIds = list.filter { isHidden(it, custMovie, custSeries, kids, anySealed) }.mapTo(HashSet()) { it.id }
+                            hiddenFor = inputs
+                        }
+                        list.filterNot { it.id in hiddenIds }
+                    }
                 }
             }
         }
@@ -124,6 +139,9 @@ class DownloadsViewModel(
     val missingFiles: StateFlow<Set<String>> = downloads
         .map { rows -> rows// A paused or failed one has a partial file that can go missing too (a formatted stick).
         .filter { it.status == tv.own.owntv.core.model.DownloadStatus.COMPLETED || (it.status in RESUMABLE && it.downloadedBytes > 0) }.map { it.filePath } }
+        // A progress tick changes none of these paths: without this each tick restarted the check,
+        // and the files were looked at twice a second instead of every few seconds.
+        .distinctUntilChanged()
         .missingFiles(appContext)
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptySet())
 
@@ -164,7 +182,8 @@ class DownloadsViewModel(
      * USB stick.
      */
     val storage: StateFlow<tv.own.owntv.core.download.DownloadStorageInfo?> =
-        combine(downloads, settings.downloadRoot) { _, _ -> Unit }
+        // The list re-emits on every progress tick; the free space is read at most every few seconds.
+        combine(downloads.throttleLatest(STORAGE_REFRESH_MS), settings.downloadRoot) { _, _ -> Unit }
             .mapLatest { downloadManager.storageInfo() }
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
 
@@ -285,6 +304,9 @@ data class DownloadDetails(
     val season: Int? = null,
     val episode: Int? = null,
 )
+
+/** How often the free space is read again while the list keeps changing (a download running). */
+private const val STORAGE_REFRESH_MS = 5_000L
 
 /** Stopped downloads that keep a partial file on the drive. */
 private val RESUMABLE = setOf(tv.own.owntv.core.model.DownloadStatus.PAUSED, tv.own.owntv.core.model.DownloadStatus.FAILED)
