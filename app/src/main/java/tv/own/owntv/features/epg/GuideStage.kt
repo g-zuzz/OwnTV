@@ -45,16 +45,14 @@ import tv.own.owntv.ui.components.jumpLazyListTo
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
-import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
-import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.em
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.tv.material3.Text
@@ -219,37 +217,45 @@ internal fun GuideRuler(
 ) {
     val formatTime = rememberSystemTimeFormatter()
     val a = stageAccent
+    val measurer = androidx.compose.ui.text.rememberTextMeasurer(cacheSize = 32)
+    val slotStyle = stageText(17, 700).copy(fontFeatureSettings = Tabular, color = StageColors.Muted)
+    val chipStyle = stageText(15, 800).copy(fontFeatureSettings = Tabular, color = a.onAccent)
     val slotMs = GuideGridDefaults.SlotMin * 60_000L
     val first = windowStart + (slotMs - windowStart % slotMs) % slotMs
-    val times = generateSequence(first) { it + slotMs }.takeWhile { it < windowEnd }
-        .filter { kotlin.math.abs(it - now) > 12 * 60_000L }.toList()
     val nowIn = now in windowStart..windowEnd
-    Layout(
-        modifier = modifier,
-        content = {
-            times.forEach { t ->
-                Text(formatTime(t), style = stageText(17, 700).copy(fontFeatureSettings = Tabular), color = StageColors.Muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            }
-            if (nowIn) {
-                Text(
-                    formatTime(now), style = stageText(15, 800).copy(fontFeatureSettings = Tabular), color = a.onAccent, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.background(a.accent, RoundedCornerShape(8.mpx)).padding(horizontal = 9.mpx, vertical = 3.mpx),
-                )
-            }
-        },
-    ) { measurables, constraints ->
+    // Drawn rather than composed: the window holds a week or two of half hours and only a handful are
+    // in view, so only those are measured, and a scroll only redraws.
+    androidx.compose.foundation.Canvas(modifier) {
         val scrollPx = scrollPx()
         val ppm = GuideGridDefaults.PxPerMin.toPx()
-        val chipShift = 34.mpx.toPx()
-        val placeables = measurables.map { it.measure(Constraints()) }
-        layout(constraints.maxWidth, constraints.maxHeight) {
-            placeables.forEachIndexed { i, pl ->
-                val isChip = nowIn && i == placeables.lastIndex
-                val t = if (isChip) now else times[i]
-                val x = ((t - windowStart) / 60_000f * ppm - scrollPx - if (isChip) chipShift else 0f).toInt()
-                if (x + pl.width < 0 || x > constraints.maxWidth) return@forEachIndexed
-                // The chip sits 4 higher than the labels (top 518 against 522).
-                pl.place(IntOffset(x, if (isChip) 0 else 4.mpx.roundToPx()))
+        fun xOf(t: Long, shift: Float = 0f) = ((t - windowStart) / 60_000f * ppm - scrollPx - shift).toInt()
+        // From two slots before the left edge, so a time cut by the edge still shows its visible part.
+        val skipped = ((scrollPx / ppm * 60_000f).toLong() - (first - windowStart)) / slotMs - 2
+        var t = first + skipped.coerceAtLeast(0L) * slotMs
+        // The labels sit 4 lower than the chip (top 522 against 518).
+        val labelTop = 4.mpx.roundToPx().toFloat()
+        while (t < windowEnd) {
+            val x = xOf(t)
+            if (x > size.width) break
+            if (kotlin.math.abs(t - now) > 12 * 60_000L) {
+                val label = measurer.measure(formatTime(t), slotStyle, overflow = TextOverflow.Ellipsis, maxLines = 1, softWrap = false)
+                if (x + label.size.width >= 0) drawText(label, topLeft = androidx.compose.ui.geometry.Offset(x.toFloat(), labelTop))
+            }
+            t += slotMs
+        }
+        if (nowIn) {
+            val label = measurer.measure(formatTime(now), chipStyle, overflow = TextOverflow.Ellipsis, maxLines = 1, softWrap = false)
+            val padX = 9.mpx.roundToPx()
+            val padY = 3.mpx.roundToPx()
+            val w = label.size.width + 2 * padX
+            val x = xOf(now, shift = 34.mpx.toPx())
+            if (x + w >= 0 && x <= size.width) {
+                drawRoundRect(
+                    a.accent, androidx.compose.ui.geometry.Offset(x.toFloat(), 0f),
+                    androidx.compose.ui.geometry.Size(w.toFloat(), (label.size.height + 2 * padY).toFloat()),
+                    androidx.compose.ui.geometry.CornerRadius(8.mpx.toPx()),
+                )
+                drawText(label, topLeft = androidx.compose.ui.geometry.Offset((x + padX).toFloat(), padY.toFloat()))
             }
         }
     }
