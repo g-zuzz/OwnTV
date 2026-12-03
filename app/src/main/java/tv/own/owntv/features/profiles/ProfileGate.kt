@@ -16,21 +16,28 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import org.koin.androidx.compose.koinViewModel
 import androidx.tv.material3.Text
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import tv.own.owntv.R
+import tv.own.owntv.core.categorylock.PinAttempt
 import tv.own.owntv.core.database.entity.ProfileEntity
 import tv.own.owntv.ui.components.OwnTVAvatar
 import tv.own.owntv.ui.components.OwnTVIcon
@@ -47,7 +54,19 @@ fun ProfileGate(onEnter: (Long) -> Unit, onAddProfile: () -> Unit, modifier: Mod
 
     var pinFor by remember { mutableStateOf<ProfileEntity?>(null) }
     var pinError by remember { mutableStateOf(false) }
+    // Wrong PINs count on the profile door, as at every other profile PIN prompt: too many, and a wait.
+    var waitSeconds by remember { mutableIntStateOf(0) }
+    // Bumped on every refused PIN, so the prompt comes back with an empty field.
+    var attempt by remember { mutableIntStateOf(0) }
+    val scope = rememberCoroutineScope()
     val firstFocus = remember { FocusRequester() }
+
+    LaunchedEffect(waitSeconds > 0) {
+        while (waitSeconds > 0) {
+            delay(1_000)
+            waitSeconds--
+        }
+    }
 
     LaunchedEffect(profiles.isNotEmpty()) {
         if (profiles.isNotEmpty()) runCatching { firstFocus.requestFocus() }
@@ -86,15 +105,25 @@ fun ProfileGate(onEnter: (Long) -> Unit, onAddProfile: () -> Unit, modifier: Mod
     }
 
     pinFor?.let { p ->
-        PinDialog(
-            title = if (pinError) stringResource(R.string.profiles_wrong_pin) else stringResource(R.string.profiles_enter_pin, p.name),
-            onSubmit = { pin ->
-                if (vm.verifyPin(p, pin)) {
-                    vm.switchTo(p) { onEnter(p.id) }
-                } else pinError = true
-            },
-            onDismiss = { pinFor = null },
-        )
+        key(attempt) {
+            PinDialog(
+                title = when {
+                    waitSeconds > 0 -> pluralStringResource(R.plurals.content_category_pin_wait, waitSeconds, waitSeconds)
+                    pinError -> stringResource(R.string.profiles_wrong_pin)
+                    else -> stringResource(R.string.profiles_enter_pin, p.name)
+                },
+                onSubmit = { pin ->
+                    scope.launch {
+                        when (val result = vm.verifyProtected(p, pin)) {
+                            PinAttempt.Accepted -> vm.switchTo(p) { onEnter(p.id) }
+                            PinAttempt.Wrong -> { pinError = true; attempt++ }
+                            is PinAttempt.Wait -> { pinError = false; waitSeconds = result.seconds; attempt++ }
+                        }
+                    }
+                },
+                onDismiss = { pinFor = null },
+            )
+        }
     }
 }
 

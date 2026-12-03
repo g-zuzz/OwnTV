@@ -79,8 +79,6 @@ class ProfilesViewModel(
         }
     }
 
-    fun verifyPin(profile: ProfileEntity, pin: String): Boolean = manager.verifyPin(profile, pin)
-
     /**
      * Create a new profile. New profiles inherit the existing sources (single-account, multi-viewer)
      * so they immediately have content; favorites/history stay per-profile. [picture], when the user
