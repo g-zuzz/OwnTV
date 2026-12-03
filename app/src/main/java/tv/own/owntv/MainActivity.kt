@@ -58,6 +58,15 @@ open class MainActivity : ComponentActivity() {
         private const val DB_PROBE_TIMEOUT_MS = 5_000L
 
         /**
+         * Set once a probe has opened the database in this process. Room keeps it open from then on, so
+         * probing again (the app reopened while its process lived on, a recreate) can find nothing new —
+         * it only waits for the single writer connection, which a sync or an index rebuild can hold for
+         * longer than the whole timeout, with nothing drawn and key presses heading for an ANR.
+         */
+        @Volatile
+        private var databaseOpened = false
+
+        /**
          * Hard ceiling on the splash. A stuck DataStore/profile read must never leave the user
          * staring at a static logo — past this the splash dismisses whatever the state is.
          *
@@ -181,6 +190,7 @@ open class MainActivity : ComponentActivity() {
      * device never sits on a blank window.
      */
     private fun probeDatabase(): String? {
+        if (databaseOpened) return null
         var error: String? = null
         val worker = Thread {
             // Core configures a SQLiteDriver, and `openHelper` throws outright
@@ -190,6 +200,7 @@ open class MainActivity : ComponentActivity() {
                 kotlinx.coroutines.runBlocking {
                     get<tv.own.owntv.core.database.OwnTVDatabase>().useWriterConnection { }
                 }
+                databaseOpened = true
             }.onFailure { error = it.message ?: it.javaClass.simpleName }
         }
         worker.start()
