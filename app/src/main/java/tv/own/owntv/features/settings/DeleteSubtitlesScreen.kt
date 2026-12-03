@@ -33,6 +33,7 @@ import tv.own.owntv.ui.components.OwnTVIcon
 @Composable
 fun DeleteSubtitlesScreen(onBack: () -> Unit, modifier: Modifier = Modifier) {
     val vm: DeleteSubtitlesViewModel = koinViewModel()
+    LaunchedEffect(vm) { vm.refresh() }
     val section by vm.section.collectAsStateWithLifecycle()
     val items by vm.items.collectAsStateWithLifecycle()
     val movieCount by vm.movieCount.collectAsStateWithLifecycle()

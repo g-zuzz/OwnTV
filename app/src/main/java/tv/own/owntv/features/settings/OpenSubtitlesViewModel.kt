@@ -5,7 +5,10 @@ import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import tv.own.owntv.core.subtitles.OpenSubtitlesAccountManager
 import tv.own.owntv.core.subtitles.OpenSubtitlesAuthStore
@@ -41,20 +44,31 @@ class OpenSubtitlesViewModel(
     private val _error = MutableStateFlow<Error?>(null)
     val error: StateFlow<Error?> = _error.asStateFlow()
 
+    /** The profile whose account is shown; sign-in, refresh and sign-out act on it. */
+    @Volatile private var shownProfile: Long? = null
+
     init {
-        // Show the stored session immediately, then refresh the allowance from the provider.
+        // Follow the active profile. This lives as long as the activity, and switching profiles does
+        // not recreate it, so a one-time load kept showing (and signing out) the previous profile.
         viewModelScope.launch {
-            val pid = activeProfile() ?: return@launch
-            val stored = accounts.session(pid)
-            _state.value = stored?.let { UiState.SignedIn(it) } ?: UiState.SignedOut
-            if (stored != null) {
-                runCatching { accounts.refreshUserInfo(pid) }
-                    .onSuccess { updated ->
-                        _state.value = updated?.let { UiState.SignedIn(it) } ?: UiState.SignedOut
-                    }
-                    // Network failure: keep showing the stored snapshot — but say why in the log,
-                    // since a silent failure here just looks like a missing Downloads row.
-                    .onFailure { android.util.Log.w("OpenSubtitles", "user-info refresh failed: ${it.message}") }
+            settings.activeProfileId.map { it.takeIf { id -> id >= 0 } }.distinctUntilChanged().collectLatest { pid ->
+                shownProfile = pid
+                if (pid == null) {
+                    _state.value = UiState.SignedOut
+                    return@collectLatest
+                }
+                // Show the stored session immediately, then refresh the allowance from the provider.
+                val stored = accounts.session(pid)
+                _state.value = stored?.let { UiState.SignedIn(it) } ?: UiState.SignedOut
+                if (stored != null) {
+                    runCatching { accounts.refreshUserInfo(pid) }
+                        .onSuccess { updated ->
+                            _state.value = updated?.let { UiState.SignedIn(it) } ?: UiState.SignedOut
+                        }
+                        // Network failure: keep showing the stored snapshot — but say why in the log,
+                        // since a silent failure here just looks like a missing Downloads row.
+                        .onFailure { android.util.Log.w("OpenSubtitles", "user-info refresh failed: ${it.message}") }
+                }
             }
         }
     }
@@ -65,12 +79,12 @@ class OpenSubtitlesViewModel(
             return
         }
         viewModelScope.launch {
-            val pid = activeProfile() ?: return@launch
+            val pid = profile() ?: return@launch
             _state.value = UiState.Busy
             runCatching { accounts.signIn(pid, username, password, staySignedIn) }
-                .onSuccess { _state.value = UiState.SignedIn(it) }
+                .onSuccess { if (pid == shownProfile) _state.value = UiState.SignedIn(it) }
                 .onFailure { e ->
-                    _state.value = UiState.SignedOut
+                    if (pid == shownProfile) _state.value = UiState.SignedOut
                     // Cause only — never the credentials that were submitted.
                     android.util.Log.w("OpenSubtitles", "sign-in failed: ${e.javaClass.simpleName}: ${e.message}")
                     val api = e as? OpenSubtitlesClient.ApiException
@@ -87,11 +101,11 @@ class OpenSubtitlesViewModel(
     /** Manual "Refresh" on the account screen — re-pulls the allowance from /infos/user. */
     fun refresh() {
         viewModelScope.launch {
-            val pid = activeProfile() ?: return@launch
+            val pid = profile() ?: return@launch
             if (state.value !is UiState.SignedIn) return@launch
             runCatching { accounts.refreshUserInfo(pid) }
                 .onSuccess { updated ->
-                    _state.value = updated?.let { UiState.SignedIn(it) } ?: UiState.SignedOut
+                    if (pid == shownProfile) _state.value = updated?.let { UiState.SignedIn(it) } ?: UiState.SignedOut
                 }
                 .onFailure {
                     android.util.Log.w("OpenSubtitles", "manual refresh failed: ${it.javaClass.simpleName}: ${it.message}")
@@ -102,10 +116,10 @@ class OpenSubtitlesViewModel(
 
     fun signOut() {
         viewModelScope.launch {
-            val pid = activeProfile() ?: return@launch
+            val pid = profile() ?: return@launch
             _state.value = UiState.Busy
             runCatching { accounts.signOut(pid) } // local erase happens even if the server call fails
-            _state.value = UiState.SignedOut
+            if (pid == shownProfile) _state.value = UiState.SignedOut
         }
     }
 
@@ -113,5 +127,6 @@ class OpenSubtitlesViewModel(
         _error.value = null
     }
 
-    private suspend fun activeProfile(): Long? = settings.activeProfileId.first().takeIf { it >= 0 }
+    /** The shown profile; before the first load lands, the active one (which it is about to be). */
+    private suspend fun profile(): Long? = shownProfile ?: settings.activeProfileId.first().takeIf { it >= 0 }
 }
