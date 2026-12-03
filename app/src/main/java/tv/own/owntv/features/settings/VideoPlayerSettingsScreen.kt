@@ -454,7 +454,7 @@ internal fun videoQuickBinding(key: String, vm: SettingsViewModel): VideoQuickBi
             link(stringResource(R.string.settings_audio_delay_value, delay))
         }
         "vp_output_audio_delay" -> {
-            val output by tv.own.owntv.core.player.AudioOutputWatch.current(LocalContext.current).collectAsStateWithLifecycle()
+            val output by rememberAudioOutput()
             val delays by vm.outputAudioDelays.collectAsStateWithLifecycle()
             link(outputAudioDelayValue(output, delays.offsetFor(output)))
         }
@@ -503,7 +503,9 @@ internal class QuickPinScope(
     val focusRequester: FocusRequester,
 )
 
-internal val LocalQuickPin = androidx.compose.runtime.staticCompositionLocalOf<QuickPinScope?> { null }
+// Not static: a static local that changes redraws everything under it without skipping, and the
+// pinned list does change while the page is open. Only the rows that read it should redraw then.
+internal val LocalQuickPin = androidx.compose.runtime.compositionLocalOf<QuickPinScope?> { null }
 
 /** Backdrop for both subtitle previews: a busy-ish frame, because a flat panel makes even a solid box look harmless. */
 private val SUB_PREVIEW_BRUSH = androidx.compose.ui.graphics.Brush.linearGradient(
@@ -596,8 +598,9 @@ internal fun VideoPlayerGroupRows(
     val subStyleOn by vm.subtitleStyleEnabled.collectAsStateWithLifecycle()
     val openSubtitleStyle = LocalOpenSubtitleStyle.current
     val audioDelay by vm.audioDelayMs.collectAsStateWithLifecycle()
-    val audioOutput by tv.own.owntv.core.player.AudioOutputWatch.current(LocalContext.current).collectAsStateWithLifecycle()
-    val outputAudioDelay = vm.outputAudioDelays.collectAsStateWithLifecycle().value.offsetFor(audioOutput)
+    val audioOutput by rememberAudioOutput()
+    // Read where it is used, not here: a value read in this function's own scope re-runs all of it.
+    val outputAudioDelays by vm.outputAudioDelays.collectAsStateWithLifecycle()
     val audioLang by vm.preferredAudioLang.collectAsStateWithLifecycle()
     val subLang by vm.preferredSubLang.collectAsStateWithLifecycle()
     val resumeMode by vm.resumeMode.collectAsStateWithLifecycle()
@@ -746,14 +749,18 @@ internal fun VideoPlayerGroupRows(
     val zoomMode = runCatching { ZoomMode.valueOf(zoom) }.getOrDefault(ZoomMode.FIT)
 
     val counts = videoSectionCounts(vm)
-    androidx.compose.runtime.CompositionLocalProvider(
-        LocalQuickPin provides QuickPinScope(
+    // The same scope until what it carries changes: a fresh one on every pass told every row below
+    // that its pin state had changed, so each value step redrew the whole group.
+    val pinFocusKey = menuReturnKey ?: focusRowKey
+    val quickPin = remember(quickPinned, pinFocusKey) {
+        QuickPinScope(
             pinned = quickPinned,
             onHold = { menuKey = it },
-            focusKey = menuReturnKey ?: focusRowKey,
+            focusKey = pinFocusKey,
             focusRequester = rowReturnFocus,
-        ),
-    ) {
+        )
+    }
+    androidx.compose.runtime.CompositionLocalProvider(LocalQuickPin provides quickPin) {
         group.parts.forEachIndexed { partIndex, (headingRes, sections) ->
             StageSettingsHeading(stringResource(headingRes), sections.sumOf { counts[it] }, first = firstHeading && partIndex == 0)
             sections.forEach { section ->
@@ -1320,11 +1327,11 @@ internal fun VideoPlayerGroupRows(
         )
         KeyedSettingRow(
             quickKey = "vp_output_audio_delay",
-            onStep = { vm.setOutputAudioDelay(audioOutput, (outputAudioDelay + it * 25).coerceIn(-5000, 5000)) },
+            onStep = { vm.setOutputAudioDelay(audioOutput, (outputAudioDelays.offsetFor(audioOutput) + it * 25).coerceIn(-5000, 5000)) },
             icon = OwnTVIcon.AUDIO,
             title = stringResource(R.string.settings_output_audio_delay),
             desc = stringResource(R.string.settings_output_audio_delay_description),
-            value = SettingValue.Stepper(outputAudioDelayValue(audioOutput, outputAudioDelay)),
+            value = SettingValue.Stepper(outputAudioDelayValue(audioOutput, outputAudioDelays.offsetFor(audioOutput))),
             modifier = Modifier.focusRequester(dialogRowFocus.getValue(Dialog.OUTPUT_AUDIO_DELAY)),
             onClick = { savedScroll = scrollState.value; dialog = Dialog.OUTPUT_AUDIO_DELAY },
         )
@@ -1517,7 +1524,7 @@ internal fun VideoPlayerGroupRows(
         // Same range and step as Audio sync; it is stored for whichever output is playing now.
         Dialog.OUTPUT_AUDIO_DELAY -> StepperDialog(
             title = stringResource(R.string.settings_output_audio_delay),
-            value = outputAudioDelay, step = 25, min = -5000, max = 5000,
+            value = outputAudioDelays.offsetFor(audioOutput), step = 25, min = -5000, max = 5000,
             format = { outputAudioDelayValue(audioOutput, it) },
             onSet = { vm.setOutputAudioDelay(audioOutput, it) },
             onReset = { vm.setOutputAudioDelay(audioOutput, 0) },
@@ -2442,6 +2449,15 @@ private fun SubtitlePreview(
     }
 }
 
+/**
+ * The audio output playing now. The watch hands out a new wrapper on every call, and collecting a new
+ * flow restarts the collector, so the flow is taken once per composition rather than on every pass.
+ */
+@Composable
+private fun rememberAudioOutput(): androidx.compose.runtime.State<tv.own.owntv.core.player.AudioOutputKind> {
+    val context = LocalContext.current
+    return remember(context) { tv.own.owntv.core.player.AudioOutputWatch.current(context) }.collectAsStateWithLifecycle()
+}
 
 /** "Bluetooth · 150 ms": the output playing now and its extra delay. */
 @Composable
