@@ -11,6 +11,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.layout.ContentScale
@@ -68,7 +69,7 @@ fun StageTitleArt(
                     scope.launch {
                         val result = withContext(Dispatchers.Default) { LightArt.inkOnClear(source, ink) }
                         if (result != null) {
-                            LightArt.cache[url] = result
+                            LightArt.cache.put(url, result)
                             inked = result
                         }
                     }
@@ -81,8 +82,17 @@ fun StageTitleArt(
 }
 
 private object LightArt {
-    /** Per logo URL, so a logo is only redrawn once per run (a few logos; each a few hundred KB at most). */
-    val cache = java.util.concurrent.ConcurrentHashMap<String, ImageBitmap>()
+    /**
+     * Per logo URL, so a logo is not redrawn each time it comes back on screen. Bounded by size: each
+     * entry is a full-size ARGB copy of a few hundred KB, and the hero follows every focused title, so
+     * an unbounded map kept growing for the whole run of a long browse in the light theme.
+     */
+    val cache = object : android.util.LruCache<String, ImageBitmap>(CACHE_BYTES) {
+        override fun sizeOf(key: String, value: ImageBitmap): Int = value.asAndroidBitmap().byteCount
+    }
+
+    /** Room for a few dozen logos at the usual TMDB logo size. */
+    private const val CACHE_BYTES = 8 * 1024 * 1024
 
     /**
      * Null when the art has its own background (under a quarter of it transparent) or nothing to change;
