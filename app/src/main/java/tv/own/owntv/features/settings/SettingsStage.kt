@@ -79,22 +79,25 @@ import androidx.compose.runtime.setValue
  * the context panel on the right (x 1160–1856 from y 240) explaining whatever row has focus.
  */
 
-/** What a settings row shows on its right (`.srow .val`). */
+/**
+ * What a settings row shows on its right (`.srow .val`). Data classes, so a row given the same value
+ * again compares equal and is skipped instead of redrawn when its page recomposes.
+ */
 sealed interface SettingValue {
     /** `.sw2`: a switch; OK flips it. */
-    class Switch(val on: Boolean) : SettingValue
+    data class Switch(val on: Boolean) : SettingValue
     /** A choice made in a picker, written in accent with ▾. */
-    class Choice(val text: String) : SettingValue
+    data class Choice(val text: String) : SettingValue
     /** Opens a screen of its own: accent text (may be empty) and ›. The only place a chevron appears. */
-    class Opens(val text: String?) : SettingValue
+    data class Opens(val text: String?) : SettingValue
     /** `.stp`: "− 85% +"; ◀ ▶ change it in place. */
-    class Stepper(val text: String) : SettingValue
+    data class Stepper(val text: String) : SettingValue
     /** `.seg2`: the options side by side, the chosen one lit; ◀ ▶ (or OK) move the choice. */
-    class Segmented(val options: List<String>, val selected: Int) : SettingValue
+    data class Segmented(val options: List<String>, val selected: Int) : SettingValue
     /** "19 saved · Reset". With nothing saved, just the "None saved" text. */
-    class Saved(val text: String, val any: Boolean) : SettingValue
+    data class Saved(val text: String, val any: Boolean) : SettingValue
     /** A plain action word in full text colour ("Forget", "Check now"). */
-    class Action(val text: String) : SettingValue
+    data class Action(val text: String) : SettingValue
     /** Anything else drawn there (accent swatches, profile tags). */
     class Custom(val content: @Composable () -> Unit) : SettingValue
 }
