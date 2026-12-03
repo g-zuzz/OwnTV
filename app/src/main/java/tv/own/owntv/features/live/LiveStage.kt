@@ -421,27 +421,39 @@ internal data class LiveCategoryEntry(
 @Composable
 internal fun liveCategoryEntries(railItems: List<LiveRailItem>, railCounts: Map<tv.own.owntv.core.live.LiveKey, Int>): Pair<List<LiveCategoryEntry>, String> {
     val recentLabel = stringResource(R.string.content_category_recently_watched)
-    val entries = railItems.map { item ->
-        val label = if (item.key == tv.own.owntv.core.live.LiveKey.History) recentLabel else item.displayLabel()
-        val parsed = if (item.key is tv.own.owntv.core.live.LiveKey.Folder || item.key is tv.own.owntv.core.live.LiveKey.Custom) ProviderTags.parse(label) else null
-        LiveCategoryEntry(
-            item = item,
-            label = parsed?.name ?: label,
-            name = parsed,
-            icon = when (item.key) {
-                tv.own.owntv.core.live.LiveKey.Favorites -> OwnTVIcon.FAVORITE
-                tv.own.owntv.core.live.LiveKey.History -> OwnTVIcon.HISTORY
-                tv.own.owntv.core.live.LiveKey.Catchup -> OwnTVIcon.REWIND
-                tv.own.owntv.core.live.LiveKey.All -> OwnTVIcon.LIVE_TV
-                else -> if (item.locked) OwnTVIcon.LOCK else null
-            },
-            count = if (item.sealed) null else railCounts[item.key],
-            mark = null,
-        )
+    val favoritesLabel = stringResource(R.string.content_category_favorites)
+    val catchupLabel = stringResource(R.string.content_catchup)
+    val allLabel = stringResource(R.string.content_category_all_channels)
+    // Remembered: every provider group is parsed here, and Live TV and the Guide recompose on each
+    // ▲▼◀▶ step while the categories stay the same.
+    val (labelled, groupCountry) = remember(railItems, railCounts, recentLabel, favoritesLabel, catchupLabel, allLabel) {
+        val entries = railItems.map { item ->
+            // The built-in names as displayLabel() gives them; History reads "Recently watched" here.
+            val label = if (item.key == tv.own.owntv.core.live.LiveKey.History) recentLabel else item.title ?: when (item.key) {
+                tv.own.owntv.core.live.LiveKey.Favorites -> favoritesLabel
+                tv.own.owntv.core.live.LiveKey.Catchup -> catchupLabel
+                else -> allLabel
+            }
+            val parsed = if (item.key is tv.own.owntv.core.live.LiveKey.Folder || item.key is tv.own.owntv.core.live.LiveKey.Custom) ProviderTags.parse(label) else null
+            LiveCategoryEntry(
+                item = item,
+                label = parsed?.name ?: label,
+                name = parsed,
+                icon = when (item.key) {
+                    tv.own.owntv.core.live.LiveKey.Favorites -> OwnTVIcon.FAVORITE
+                    tv.own.owntv.core.live.LiveKey.History -> OwnTVIcon.HISTORY
+                    tv.own.owntv.core.live.LiveKey.Catchup -> OwnTVIcon.REWIND
+                    tv.own.owntv.core.live.LiveKey.All -> OwnTVIcon.LIVE_TV
+                    else -> if (item.locked) OwnTVIcon.LOCK else null
+                },
+                count = if (item.sealed) null else railCounts[item.key],
+                mark = null,
+            )
+        }
+        val country = ProviderTags.sharedCountry(entries.mapNotNull { it.name })
+        // A group keeps its "UK|" unless the heading below says it for every group.
+        entries.map { e -> e.name?.let { e.copy(label = ProviderTags.groupLabel(it, country)) } ?: e } to country
     }
-    val groupCountry = ProviderTags.sharedCountry(entries.mapNotNull { it.name })
-    // A group keeps its "UK|" unless the heading below says it for every group.
-    val labelled = entries.map { e -> e.name?.let { e.copy(label = ProviderTags.groupLabel(it, groupCountry)) } ?: e }
     val heading = (if (groupCountry != null) stringResource(R.string.content_live_groups_country, groupCountry) else stringResource(R.string.content_live_groups))
         .uppercase(androidx.compose.ui.text.intl.Locale.current.platformLocale)
     return labelled to heading
