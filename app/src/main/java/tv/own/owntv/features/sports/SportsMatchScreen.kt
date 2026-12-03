@@ -112,8 +112,9 @@ fun SportsMatchScreen(
 ) {
     // Back is registered before the data: while the page loads, Back must still mean "back to the hub",
     // not fall through to the shell (which would leave the section empty with focus on the rail).
-    // Back also ends the preview. Leaving any other way must not: full screen re-tunes the same engines,
-    // and a stop on the way out (as this page did) killed the stream it had just started.
+    // Back also ends the preview, and so does opening a league or team page (below). Leaving for full
+    // screen must not: it re-tunes the same engines, and a stop on the way out (as this page did) killed
+    // the stream it had just started.
     // Off while the player is full screen over this page: Back then belongs to the player, which returns here.
     androidx.activity.compose.BackHandler(enabled = active) { liveVm.stopPreview(); onBack() }
     val page by vm.matchPage.collectAsStateWithLifecycle()
@@ -150,6 +151,10 @@ fun SportsMatchScreen(
     val play: (WatchOption) -> Unit = { o -> vm.playedFrom(m, shown, o.channel); onPlayChannel(o.channel, zap) }
     // Back from the player: focus the channel that was playing, not the first.
     val focusTarget = shown.firstOrNull { it.channel.id == vm.lastPlayedChannelId } ?: shown.firstOrNull()
+    // A league or team page has no preview box. Without a stop the stream kept playing unseen, holding
+    // a connection, until Sports itself was left.
+    val openLeague: (Match) -> Unit = { lm -> liveVm.stopPreview(); onOpenLeague(lm) }
+    val openTeam: (TeamRef) -> Unit = { ref -> liveVm.stopPreview(); onOpenTeam(ref) }
 
     Box(modifier.fillMaxSize()) {
         // Up and Down stay on this page: a held ▲ must never run out of the page.
@@ -168,7 +173,7 @@ fun SportsMatchScreen(
                         Text(sep, style = stageText(21, 400), color = StageColors.Muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         // The league name opens that league in the Leagues tab.
                         val inCatalog = tv.own.owntv.core.sports.SportsCatalog.league(tv.own.owntv.core.sports.model.League.keyOf(m.sport, m.leagueSlug)) != null
-                        StageSurface(onClick = { onOpenLeague(m) }, radius = 10.mpx, enabled = inCatalog, modifier = Modifier.focusRequester(crumbFocus)) { f ->
+                        StageSurface(onClick = { openLeague(m) }, radius = 10.mpx, enabled = inCatalog, modifier = Modifier.focusRequester(crumbFocus)) { f ->
                             Text(
                                 leagueName(m),
                                 style = stageText(21, 400), color = if (f) stageAccent.onAccent else StageColors.Muted, maxLines = 1, overflow = TextOverflow.Ellipsis,
@@ -181,7 +186,7 @@ fun SportsMatchScreen(
                 item {
                     ScoreHeader(
                         m, state.summary, hidden = state.config.spoilerFree && !revealed, onReveal = { revealed = true },
-                        onOpenTeam = onOpenTeam, onSideFocus = { sideFocused = it }, up = crumbFocus,
+                        onOpenTeam = openTeam, onSideFocus = { sideFocused = it }, up = crumbFocus,
                     )
                 }
                 item {
@@ -213,7 +218,7 @@ fun SportsMatchScreen(
                     MatchTab.TIMELINE -> items((state.summary?.timeline ?: m.events).asReversed()) { e -> TimelineRow(e, m) }
                     MatchTab.STATS -> items(state.summary?.stats.orEmpty()) { s -> StatRow(s.label, s.home, s.away) }
                     MatchTab.LINEUPS -> item { Lineups(m, state.summary) }
-                    MatchTab.TABLE -> item { TablePreview(state.standings, m, onOpenLeague) }
+                    MatchTab.TABLE -> item { TablePreview(state.standings, m, openLeague) }
                     MatchTab.FORM -> item { Form(m, state.summary) }
                     MatchTab.BROADCASTS -> item { Broadcasts(m, (state.search as? ChannelSearch.Found)?.options) }
                 }
