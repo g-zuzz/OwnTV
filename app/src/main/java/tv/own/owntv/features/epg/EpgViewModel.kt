@@ -398,6 +398,12 @@ class EpgViewModel(
     // so the rows stay valid and nothing is re-read.
     @Volatile private var cachedWindow: Pair<Long, Long>? = null
     @Volatile private var lastStored = -1 // stored programme count the cache was built from (data-change guard)
+
+    /** The guide's channels as last read and the stored programme count beside them, for [key]. */
+    private class GuideChannels(val key: List<Any>, val channels: List<ChannelEntity>, val stored: Int)
+    // A category, order or lock change narrows and sorts these again instead of re-reading every guide
+    // channel and recounting the programme table. Every other reload may mean new data and drops them.
+    @Volatile private var guideChannels: GuideChannels? = null
     // Bumped when cached rows are dropped, so visible rows know to ask again.
     private val _cacheRevision = MutableStateFlow(0)
     val cacheRevision: StateFlow<Int> = _cacheRevision.asStateFlow()
@@ -481,7 +487,7 @@ class EpgViewModel(
         settings.sortGuide
             .drop(1)
             .distinctUntilChanged()
-            .onEach { load() }
+            .onEach { load(reuseChannels = true) }
             .launchIn(viewModelScope)
         settings.guideShowEmpty
             .drop(1)
@@ -492,7 +498,7 @@ class EpgViewModel(
         _categoryFilter
             .drop(1)
             .distinctUntilChanged()
-            .onEach { load() }
+            .onEach { load(reuseChannels = true) }
             .launchIn(viewModelScope)
         // Reload the guide when the active-playlist filter (Settings "Default" / Browse picker) changes,
         // so the grid narrows to the chosen playlist's channels (or back to all). drop(1): initial load
@@ -551,7 +557,7 @@ class EpgViewModel(
             }
             .distinctUntilChanged()
             .drop(1)
-            .onEach { load() }
+            .onEach { load(reuseChannels = true) }
             .launchIn(viewModelScope)
     }
 
@@ -958,7 +964,11 @@ class EpgViewModel(
      * an OutOfMemoryError. Cancelling the one in progress makes the answer the latest one rather than
      * a race between six stale ones, and the mutex closes the gap while a cancelled load unwinds.
      */
-    fun load() {
+    fun load() = load(reuseChannels = false)
+
+    /** [reuseChannels]: only the category, the order or a lock changed, so the channels last read still hold. */
+    private fun load(reuseChannels: Boolean) {
+        if (!reuseChannels) guideChannels = null
         val previous = loadJob
         loadJob = viewModelScope.launch {
             previous?.cancelAndJoin()
@@ -1009,7 +1019,11 @@ class EpgViewModel(
         // Respect customizations: hidden channels stay out of the guide, renames show.
         val cust = customize.observeVisible(pid, MediaType.LIVE).first()
         val q = _query.value.trim()
-        val rawChannels = if (settings.guideShowEmpty.first()) channelDao.channelsForGuide(playlistIds, nameKeyOf(q), MAX_CHANNELS)
+        val showEmpty = settings.guideShowEmpty.first()
+        val channelsKey = listOf(playlistIds, ids, showEmpty, q)
+        val reused = guideChannels?.takeIf { it.key == channelsKey }
+        val rawChannels = reused?.channels
+            ?: if (showEmpty) channelDao.channelsForGuide(playlistIds, nameKeyOf(q), MAX_CHANNELS)
             else channelDao.channelsWithGuide(ids, nameKeyOf(q), MAX_CHANNELS)
         val favoriteIds = favoriteDao.observeFavoriteIds(pid, MediaType.LIVE).first().toSet()
         val sortGuideMode = settings.sortGuide.first()
@@ -1058,30 +1072,31 @@ class EpgViewModel(
                 }
                 .map { ch -> cust.itemNames[CustomizeKeys.channel(ch)]?.let { ch.copy(name = it) } ?: ch }
             val matched = applyEpgMatches(auto, cust, playlistIds, q)
+            // The category first, so only its channels are sorted (the sort is stable: same order).
+            val inCategory = when (filter) {
+                null, tv.own.owntv.core.live.LiveKey.All -> matched
+                tv.own.owntv.core.live.LiveKey.Catchup -> matched.filter { it.catchup }
+                is tv.own.owntv.core.live.LiveKey.Folder -> matched.filter { ch ->
+                    ch.categoryId == filter.id && (folderKey == null || cust.movedFromOrigin[CustomizeKeys.channel(ch)] != folderKey)
+                }
+                else -> matched.filter { it.id in memberIds.orEmpty() }
+            }
             // The Order menu: Provider (also the old stored LIVE_TV value), A–Z,
             // Catch-up first, Favourites first. The last two only float those channels to the top.
             val byAlpha = compareBy<ChannelEntity> { it.name.lowercase() }
             val byProvider = compareBy<ChannelEntity>({ it.sourceId }, { it.sortOrder }, { it.name.lowercase() })
             val byLiveTv = liveOrder?.let { order -> compareBy<ChannelEntity> { order[it.id] ?: Int.MAX_VALUE }.then(if (alphaSort) byAlpha else byProvider) }
             when (sortGuideMode) {
-                SettingsRepository.GuideSort.ALPHA -> matched.sortedWith(byLiveTv ?: byAlpha)
-                SettingsRepository.GuideSort.PROVIDER -> matched.sortedWith(byLiveTv ?: byProvider)
-                SettingsRepository.GuideSort.CATCHUP -> matched.sortedWith(compareByDescending<ChannelEntity> { it.catchup }.then(byProvider))
-                SettingsRepository.GuideSort.FAVORITES -> matched.sortedWith(compareByDescending<ChannelEntity> { it.id in favoriteIds }.then(byProvider))
+                SettingsRepository.GuideSort.ALPHA -> inCategory.sortedWith(byLiveTv ?: byAlpha)
+                SettingsRepository.GuideSort.PROVIDER -> inCategory.sortedWith(byLiveTv ?: byProvider)
+                SettingsRepository.GuideSort.CATCHUP -> inCategory.sortedWith(compareByDescending<ChannelEntity> { it.catchup }.then(byProvider))
+                SettingsRepository.GuideSort.FAVORITES -> inCategory.sortedWith(compareByDescending<ChannelEntity> { it.id in favoriteIds }.then(byProvider))
                 // LIVE_TV, the old default, is the provider's order too (Channel number was the same thing).
-                SettingsRepository.GuideSort.LIVE_TV -> matched.sortedWith(byLiveTv ?: byProvider)
-            }.let { sorted ->
-                when (filter) {
-                    null, tv.own.owntv.core.live.LiveKey.All -> sorted
-                    tv.own.owntv.core.live.LiveKey.Catchup -> sorted.filter { it.catchup }
-                    is tv.own.owntv.core.live.LiveKey.Folder -> sorted.filter { ch ->
-                        ch.categoryId == filter.id && (folderKey == null || cust.movedFromOrigin[CustomizeKeys.channel(ch)] != folderKey)
-                    }
-                    else -> sorted.filter { it.id in memberIds.orEmpty() }
-                }
+                SettingsRepository.GuideSort.LIVE_TV -> inCategory.sortedWith(byLiveTv ?: byProvider)
             }
         }
-        val stored = epgDao.countForSources(ids)
+        val stored = reused?.stored ?: epgDao.countForSources(ids)
+        guideChannels = GuideChannels(channelsKey, rawChannels, stored)
 
 
         // Per-row programmes are loaded in ONE batched query and grouped into rowCache here, instead of
