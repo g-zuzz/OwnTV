@@ -17,7 +17,7 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
-import kotlinx.coroutines.flow.filter
+import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
@@ -508,18 +508,24 @@ class EpgViewModel(
         // while the grid is on screen had no way to show itself. Room reports every write to the
         // programme table, so this waits for the writes to stop rather than reloading per batch, and
         // `load()`'s own stored-count guard means a settled sync that changed nothing costs nothing.
-        epgSourceStore.sources
-            .map { sources -> sources.map { it.id } }
+        // A big feed writes for minutes, one batch every few seconds; the debounce alone rebuilt the
+        // whole grid (≈2 s of database work) every time a pause crossed it, all through the sync.
+        // So nothing reloads while a feed is still syncing — the change is picked up when it ends.
+        // The counts are not even observed meanwhile: Room re-ran every source's COUNT(*) over the
+        // programme table after each committed batch, only for the value to be thrown away here.
+        // Counting again once the sync ends gives the same answer for a fraction of the work.
+        epgActivity.active
+            .map { it.isEmpty() }
             .distinctUntilChanged()
-            .flatMapLatest { ids ->
-                if (ids.isEmpty()) flowOf(0) else combine(ids.map { epgDao.countForSource(it) }) { it.sum() }
+            .flatMapLatest { idle ->
+                if (!idle) return@flatMapLatest emptyFlow()
+                epgSourceStore.sources
+                    .map { sources -> sources.map { it.id } }
+                    .distinctUntilChanged()
+                    .flatMapLatest { ids ->
+                        if (ids.isEmpty()) flowOf(0) else combine(ids.map { epgDao.countForSource(it) }) { it.sum() }
+                    }
             }
-            // A big feed writes for minutes, one batch every few seconds; the debounce alone rebuilt the
-            // whole grid (≈2 s of database work) every time a pause crossed it, all through the sync.
-            // So nothing reloads while a feed is still syncing — the change is picked up when it ends.
-            .combine(epgActivity.active.map { it.isEmpty() }.distinctUntilChanged()) { count, idle -> count to idle }
-            .filter { (_, idle) -> idle }
-            .map { (count, _) -> count }
             .distinctUntilChanged()
             .debounce(GUIDE_DATA_SETTLE_MS)
             // The first value is the guide as it already stands — unless a sync was running when the
