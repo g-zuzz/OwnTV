@@ -34,8 +34,10 @@ import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -135,18 +137,22 @@ fun LiveScreen(
     val showChannelNumbers by vm.showChannelNumbers.collectAsStateWithLifecycle()
     val externalPlayerOn by vm.externalPlayerOn.collectAsStateWithLifecycle()
     val catchupPlayer by vm.catchupPlayer.collectAsStateWithLifecycle()
-    val previewChannel by vm.previewChannel.collectAsStateWithLifecycle()
+    // Held as State too: the preview pane reads it itself (see [FocusedChannelPane]).
+    val previewChannelState = vm.previewChannel.collectAsStateWithLifecycle()
+    val previewChannel by previewChannelState
     val previewCategoryName by vm.previewCategoryName.collectAsStateWithLifecycle()
     val previewArmed by vm.previewArmed.collectAsStateWithLifecycle()
     val previewBlockedSingleSession by vm.previewBlockedSingleSession.collectAsStateWithLifecycle()
-    val nowNext by vm.nowNext.collectAsStateWithLifecycle()
+    val nowNextState = vm.nowNext.collectAsStateWithLifecycle()
+    val nowNext by nowNextState
     val searchQuery by vm.searchQuery.collectAsStateWithLifecycle()
     /** The search field's keyboard is open — ◀ then moves the text cursor, not to Categories. */
     var searchEditing by remember { mutableStateOf(false) }
     val sortMode by vm.sortMode.collectAsStateWithLifecycle()
     val livePreviewSetting by vm.livePreviewEnabled.collectAsStateWithLifecycle()
     val previewOnOk by vm.livePreviewOnOk.collectAsStateWithLifecycle()
-    val paneChannel by vm.paneChannel.collectAsStateWithLifecycle()
+    val paneChannelState = vm.paneChannel.collectAsStateWithLifecycle()
+    val paneChannel by paneChannelState
     val channels = vm.channels.collectAsLazyPagingItems()
     val moveState by vm.moveState.collectAsStateWithLifecycle()
     val categoryMoveState by vm.categoryMoveState.collectAsStateWithLifecycle()
@@ -182,13 +188,17 @@ fun LiveScreen(
 
     // In-pane preview: play the focused channel after the focus settles (700ms). Disabled while the
     // fullscreen/mini player owns the surface (previewEnabled=false) to avoid two surfaces fighting.
-    LaunchedEffect(previewChannel?.id, effectivePreview, previewArmed, previewOnOk) {
+    // The focused channel is followed inside the effect, not used as a key: a key is read in this
+    // screen's own scope, so every ▲/▼ re-ran the whole screen body just to restart the timer.
+    LaunchedEffect(effectivePreview, previewArmed, previewOnOk) {
         // previewArmed gates the case where the last channel was restored on startup — we don't auto-preview
         // it until the user actually focuses a channel (then it plays normally).
         if (previewOnOk || !effectivePreview || !previewArmed) return@LaunchedEffect
-        val ch = previewChannel ?: return@LaunchedEffect
-        delay(700)
-        vm.playPreview(ch)
+        snapshotFlow { previewChannel?.id }.collectLatest {
+            val ch = previewChannel ?: return@collectLatest
+            delay(700)
+            vm.playPreview(ch)
+        }
     }
     // With "OK previews first" the pane plays only what OK chose (or the channel just watched full
     // screen); this takes it back whenever the pane can play again — back from the player or another tab.
@@ -903,15 +913,13 @@ fun LiveScreen(
         // The preview sits outside the dimmed list side: a video surface under a translucent layer goes
         // black, and the show keeps playing while the categories are open.
         if (previewShown) {
-            // With "OK previews first" the video and its name plate stay on the channel OK chose while
-            // the programme below follows the highlight; before any OK, the highlight as before.
-            val videoChannel = if (previewOnOk) paneChannel ?: previewChannel else previewChannel
-            LiveStagePane(
-                channel = videoChannel,
-                channelName = videoChannel?.let { ProviderTags.parse(it.name).name },
-                nowNext = nowNext,
+            FocusedChannelPane(
+                previewChannel = previewChannelState,
+                paneChannel = paneChannelState,
+                nowNext = nowNextState,
+                previewOnOk = previewOnOk,
+                effectivePreview = effectivePreview,
                 previewEngine = vm.previewEngine,
-                showVideo = effectivePreview && (!previewOnOk || paneChannel != null),
                 singleSessionBlocked = previewBlockedSingleSession,
                 showNumber = showChannelNumbers,
                 modifier = Modifier
@@ -1179,6 +1187,38 @@ fun LiveScreen(
         else if (opened && categoriesOpen) { categoriesOpen = false; focusChannelList(); listPin.openedFromCategories() }
         else railFocusRow = railItems.indexOfFirst { it.key == key }.takeIf { it >= 0 }
     }
+}
+
+/**
+ * [LiveStagePane] for the highlighted row, reading the row and its now/next itself: they change on
+ * every ▲/▼, and read in [LiveScreen] they re-ran the whole screen layout on each step.
+ */
+@Composable
+private fun FocusedChannelPane(
+    previewChannel: androidx.compose.runtime.State<ChannelEntity?>,
+    paneChannel: androidx.compose.runtime.State<ChannelEntity?>,
+    nowNext: androidx.compose.runtime.State<tv.own.owntv.core.live.EpgNowNext?>,
+    previewOnOk: Boolean,
+    effectivePreview: Boolean,
+    previewEngine: tv.own.owntv.player.LivePreviewEngine,
+    singleSessionBlocked: Boolean,
+    showNumber: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    // With "OK previews first" the video and its name plate stay on the channel OK chose while
+    // the programme below follows the highlight; before any OK, the highlight as before.
+    val pane = paneChannel.value
+    val videoChannel = if (previewOnOk) pane ?: previewChannel.value else previewChannel.value
+    LiveStagePane(
+        channel = videoChannel,
+        channelName = videoChannel?.let { ProviderTags.parse(it.name).name },
+        nowNext = nowNext.value,
+        previewEngine = previewEngine,
+        showVideo = effectivePreview && (!previewOnOk || pane != null),
+        singleSessionBlocked = singleSessionBlocked,
+        showNumber = showNumber,
+        modifier = modifier,
+    )
 }
 
 /**
