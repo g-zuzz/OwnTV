@@ -458,19 +458,25 @@ class SeriesViewModel(
     private var playingQueue: PlayingQueue? = null
 
     /** A season's last episode finished with auto-play on — start the next season's first episode, if any.
-     *  Matches the just-finished episode by its stream URL (robust to in-season auto-advance). The next
-     *  season is the next in watching order: a gap in the numbering no longer ends the show, and the
-     *  Specials follow the finale rather than leading into Season 1. */
+     *  The finished episode is the one playback is pinned to (re-pinned on every in-season advance),
+     *  matched by its content key: a Stalker queue plays a freshly minted URL, never the stored one.
+     *  The show and its episodes are the playing ones, not the open page's, so this also works with the
+     *  series page closed or another show open, and leaves the page as it is. The next season is the
+     *  next in watching order: a gap in the numbering no longer ends the show, and the Specials follow
+     *  the finale rather than leading into Season 1. */
     private fun continueToNextSeason() {
-        val url = player.currentMediaUrl ?: return
-        val all = episodes.value
-        val finished = all.firstOrNull { it.streamUrl == url } ?: return // not one of this series' episodes
-        val nextSeason = tv.own.owntv.core.content.EpisodeOrder.seasonAfter(all.map { it.seasonNumber }, finished.seasonNumber)
-            ?: return // no next season — series finished
-        val nextEpisode = all
-            .filter { it.seasonNumber == nextSeason }
-            .minByOrNull { it.episodeNumber } ?: return
-        playEpisode(nextEpisode)
+        val ref = playingEpisodeRef ?: return
+        if (!playerIsOn(ref)) return // not an episode this view model started
+        val finished = ref.episode
+        val show = _playingSeries.value?.takeIf { it.id == finished.seriesId } ?: return
+        viewModelScope.launch {
+            val all = seriesDao.episodesBySeries(show.id).first()
+            val nextSeason = tv.own.owntv.core.content.EpisodeOrder.seasonAfter(all.map { it.seasonNumber }, finished.seasonNumber)
+                ?: return@launch // no next season — series finished
+            val queue = all.filter { it.seasonNumber == nextSeason }.sortedBy { it.episodeNumber }
+            val nextEpisode = queue.firstOrNull() ?: return@launch
+            playEpisodeQueue(show, queue, nextEpisode, openShow = false)
+        }
     }
 
     /**
@@ -1026,8 +1032,9 @@ class SeriesViewModel(
         playEpisodeQueue(show, seasonEpisodes, episode, startPositionMs)
     }
 
-    fun playEpisodeQueue(show: SeriesEntity, queue: List<EpisodeEntity>, episode: EpisodeEntity, startPositionMs: Long = 0) {
-        _openedSeries.value = show
+    /** [openShow] false leaves the series page as it is (the next season starting on its own). */
+    fun playEpisodeQueue(show: SeriesEntity, queue: List<EpisodeEntity>, episode: EpisodeEntity, startPositionMs: Long = 0, openShow: Boolean = true) {
+        if (openShow) _openedSeries.value = show
         _playingSeries.value = show
         _lastPlayedEpisodeId.value = episode.id
         viewModelScope.launch {
