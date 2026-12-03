@@ -306,3 +306,15 @@ class LiveZapList(
         const val TAG = "LiveZapList"
     }
 }
+
+/**
+ * At most [limit] of [channels], centred on [channelId] where the list allows: a list a caller hands
+ * over whole (the Guide's rows) is cut to the size every other zap list is loaded at, keeping the
+ * neighbours CH+/CH− and the channel-list overlay need. Smaller lists are returned as they are.
+ */
+internal fun zapWindowAround(channels: List<ChannelEntity>, channelId: Long, limit: Int): List<ChannelEntity> {
+    if (channels.size <= limit) return channels
+    val at = channels.indexOfFirst { it.id == channelId }.coerceAtLeast(0)
+    val start = (at - limit / 2).coerceIn(0, channels.size - limit)
+    return channels.subList(start, start + limit).toList()
+}
