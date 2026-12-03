@@ -204,10 +204,12 @@ class MoreCountsViewModel(
             )
         }
         val seriesAt = watched(MediaType.SERIES)()
+        // Every episode position in one read (as for films above), not one more query per show.
+        val episodeProgress = progressDao.getForProfileType(pid, MediaType.EPISODE).associateBy { it.itemId }
         val series = seriesDao.recentlyWatchedSnapshot(pid, ids(c, MediaType.SERIES), LIST_LIMIT)
             .filterNot { sealed.holds(MediaType.SERIES, it.categoryId) }.map { s ->
             val episode = progressDao.lastWatchedEpisodeId(pid, s.id)?.let { seriesDao.getEpisodeById(it) }
-            val p = episode?.let { progressDao.get(pid, MediaType.EPISODE, it.id) }
+            val p = episode?.let { episodeProgress[it.id] }
             HistoryEntry(
                 MediaType.SERIES, s.id, s.name, s.backdropUrl ?: s.posterUrl, null, s.year ?: s.parsedYear, episode,
                 seriesAt[s.id] ?: 0L, p?.positionMs ?: 0L, p?.durationMs ?: 0L,
