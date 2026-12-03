@@ -7,6 +7,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
@@ -27,6 +28,8 @@ import tv.own.owntv.core.model.MediaType
 import tv.own.owntv.core.nav.MainSection
 import tv.own.owntv.core.repository.activeProfileSources
 import tv.own.owntv.core.settings.SettingsRepository
+import tv.own.owntv.core.settings.SettingsRepository.NavSize
+import tv.own.owntv.core.util.throttleLatest
 import tv.own.owntv.core.categorylock.lockAwareCount
 import tv.own.owntv.core.categorylock.recheckedOn
 import tv.own.owntv.core.categorylock.sealedCategoryIds
@@ -66,13 +69,23 @@ class RailCountsViewModel(
     customize: CustomizationStore,
 ) : ViewModel() {
 
-    val counts: StateFlow<Map<MainSection, Int>> = activeProfileSources(settings, sourceDao)
+    // Only queried while the rail can show them: counts from Size = Wide, the details lines at Extra
+    // wide. The default Compact rail shows neither, and counting every channel, film and series after
+    // each committed sync batch for it only competed with the sync and the screens for the database.
+    val counts: StateFlow<Map<MainSection, Int>> = railReaches(settings, NavSize.WIDE)
+        .flatMapLatest { shown -> if (shown) activeProfileSources(settings, sourceDao) else flowOf(null) }
         .flatMapLatest { c ->
-            if (c.profileId < 0) return@flatMapLatest flowOf(emptyMap())
+            if (c == null || c.profileId < 0) return@flatMapLatest flowOf(emptyMap())
             // An empty id list would make the IN clause meaningless; -1 matches nothing.
             fun ids(type: MediaType) = c.sourceIdsFor(type).ifEmpty { listOf(-1L) }
+            // Throttled like Live TV's counts: a bulk sync would otherwise re-run each COUNT(*) per batch.
+            // On the Room flows themselves, so the wait holds the next query back: behind lockAwareCount's
+            // flatMapLatest, whose buffer keeps collecting, it only delayed the numbers behind a backlog.
             fun count(type: MediaType, all: (List<Long>) -> Flow<Int>, excluding: (List<Long>, List<Long>) -> Flow<Int>) =
-                lockAwareCount(customize.sealedCategoryIds(c.profileId, type), { all(ids(type)) }) { excluding(ids(type), it) }
+                lockAwareCount(
+                    customize.sealedCategoryIds(c.profileId, type),
+                    { all(ids(type)).throttleLatest() },
+                ) { excluding(ids(type), it).throttleLatest() }
             combine(
                 count(MediaType.LIVE, channelDao::countAll, channelDao::countAllExcluding),
                 count(MediaType.MOVIE, movieDao::countAll, movieDao::countAllExcluding),
@@ -89,7 +102,8 @@ class RailCountsViewModel(
         }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyMap())
 
-    val details: StateFlow<RailDetails> = settings.activeProfileId
+    val details: StateFlow<RailDetails> = railReaches(settings, NavSize.EXTRA_WIDE)
+        .flatMapLatest { shown -> if (shown) settings.activeProfileId else flowOf(-1L) }
         .flatMapLatest { pid ->
             if (pid < 0) return@flatMapLatest flowOf(RailDetails())
             suspend fun allowed(categoryId: Long?) =
@@ -128,3 +142,12 @@ class RailCountsViewModel(
         }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), RailDetails())
 }
+
+/**
+ * Whether the rail can open at [at] or wider: its Size, or the Size "Widen on focus" opens a Compact
+ * rail at (counted whatever the style, which errs towards querying rather than a missing number).
+ */
+internal fun railReaches(size: NavSize, widen: NavSize?, at: NavSize): Boolean = maxOf(size, widen ?: size) >= at
+
+private fun railReaches(settings: SettingsRepository, at: NavSize): Flow<Boolean> =
+    combine(settings.navSize, settings.navWiden) { size, widen -> railReaches(size, widen, at) }.distinctUntilChanged()
