@@ -42,6 +42,7 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -263,14 +264,14 @@ internal fun ChannelCard(player: PlaybackEngine, modifier: Modifier = Modifier, 
 @Composable
 internal fun ChannelNumberCard(digits: String, modifier: Modifier = Modifier, error: String? = null) {
     // Animations Off: a steady caret, with no infinite transition started (never a 0 ms one).
-    val caretAlpha = if (!animationsOn) 1f else {
+    // Kept as a State and read in the draw phase, so the blink redraws the caret, not the card.
+    val caretAlpha = if (!animationsOn) null else {
         val caret = rememberInfiniteTransition(label = "tuneCaret")
-        val blink by caret.animateFloat(
+        caret.animateFloat(
             initialValue = 1f, targetValue = 0f,
             animationSpec = infiniteRepeatable(tween(600, easing = LinearEasing), RepeatMode.Reverse),
             label = "tuneCaretAlpha",
         )
-        blink
     }
     val countdown = remember { Animatable(0f) }
     // Captured before the draw lambda: a DrawScope is not a composable, so it can't read the theme.
@@ -308,7 +309,8 @@ internal fun ChannelNumberCard(digits: String, modifier: Modifier = Modifier, er
                 if (error == null) {
                     Box(
                         Modifier.padding(start = 4.dp, bottom = 4.dp).width(3.dp).height(22.dp)
-                            .clip(RoundedCornerShape(2.dp)).background(accent.copy(alpha = caretAlpha)),
+                            .graphicsLayer { alpha = caretAlpha?.value ?: 1f }
+                            .clip(RoundedCornerShape(2.dp)).background(accent),
                     )
                 }
             }
