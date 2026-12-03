@@ -5,6 +5,7 @@ import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.setValue
 import androidx.media3.common.util.UnstableApi
+import kotlinx.coroutines.Job
 import tv.own.owntv.core.database.entity.ChannelEntity
 import tv.own.owntv.core.live.OpenStreamRegistry
 import tv.own.owntv.core.live.StreamGrant
@@ -85,6 +86,13 @@ class MultiviewState(
     private val claims = HashMap<Int, OpenStreamRegistry.Claim>()
 
     /**
+     * Each tile's tune still in flight. A Stalker link is resolved over the network before the engine
+     * starts, so a tile emptied, refilled or left meanwhile cancels it: landing late, it would start a
+     * stream on a released engine (untracked, its connection already handed back) or the older channel.
+     */
+    private val tunes = HashMap<Int, Job>()
+
+    /**
      * Tiles playing sound with no picture — the background-audio case: watch one
      * channel while another's commentary plays behind it.
      *
@@ -142,6 +150,7 @@ class MultiviewState(
      */
     fun fill(tile: Int, channel: ChannelEntity) {
         if (tile !in tiles.indices) return
+        cancelTune(tile)
         releaseClaim(tile)
         val source = live.sourceOf(channel)
         when (val grant = connectionBudget(source, registry.openOn(channel.sourceId), StreamPurpose.WATCHING)) {
@@ -155,7 +164,7 @@ class MultiviewState(
         tiles[tile] = MultiviewTile(channel = channel)
         // The first channel to arrive takes the sound; after that the user decides.
         val takesSound = tiles.none { it.channel != null && it != tiles[tile] }
-        live.tuneTile(pool.engineFor(tile), channel, muted = !takesSound && audible != tile)
+        tunes[tile] = live.tuneTile(pool.engineFor(tile), channel, muted = !takesSound && audible != tile)
         if (takesSound) giveSoundTo(tile) else if (audible == tile) pool.giveSoundTo(tile)
     }
 
@@ -174,6 +183,7 @@ class MultiviewState(
      */
     fun refuseDeviceLimit(tile: Int) {
         if (tiles.getOrNull(tile)?.channel == null) return
+        cancelTune(tile)
         releaseClaim(tile)
         pool.release(tile)
         soundOnly.remove(tile)
@@ -194,6 +204,7 @@ class MultiviewState(
      */
     fun clear(tile: Int) {
         if (tile !in tiles.indices) return
+        cancelTune(tile)
         releaseClaim(tile)
         pool.release(tile)
         soundOnly.remove(tile)
@@ -208,9 +219,15 @@ class MultiviewState(
 
     /** Leaving the grid. Every engine and every claim goes, or the next tile is refused for a ghost. */
     fun releaseAll() {
+        tunes.values.forEach { it.cancel() }
+        tunes.clear()
         claims.values.forEach { registry.release(it) }
         claims.clear()
         pool.releaseAll()
+    }
+
+    private fun cancelTune(tile: Int) {
+        tunes.remove(tile)?.cancel()
     }
 
     private fun releaseClaim(tile: Int) {

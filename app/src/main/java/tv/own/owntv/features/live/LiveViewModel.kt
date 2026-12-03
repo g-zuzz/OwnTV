@@ -1294,9 +1294,8 @@ class LiveViewModel(
      * has to be resolved to a link per play. All of that already lives here, and a second copy in the
      * grid would drift the first time one of them changed.
      */
-    fun tuneTile(engine: tv.own.owntv.player.LivePreviewEngine, channel: ChannelEntity, muted: Boolean) {
+    fun tuneTile(engine: tv.own.owntv.player.LivePreviewEngine, channel: ChannelEntity, muted: Boolean): Job =
         viewModelScope.launch { live.playTile(engine, channel, muted) }
-    }
 
     // The ordered channel list the player zaps within (CH+/CH-, D-pad up/down) and shows in the
     // left-hand overlay. This is playback CONTEXT: the Favorites/History/All/folder/custom rail that
