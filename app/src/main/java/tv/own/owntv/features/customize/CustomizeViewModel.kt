@@ -5,6 +5,7 @@ package tv.own.owntv.features.customize
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -26,9 +27,12 @@ import tv.own.owntv.core.customize.SpanSelector
 import tv.own.owntv.core.customize.moveBlock
 import tv.own.owntv.core.customize.CustomizationStore
 import tv.own.owntv.core.customize.CustomizeKeys
-import tv.own.owntv.core.customize.placePinned
+import tv.own.owntv.core.customize.CustomCategory
+import tv.own.owntv.core.customize.SectionCustomizations
+import tv.own.owntv.core.customize.railCategories
 import tv.own.owntv.core.database.dao.CategoryDao
 import tv.own.owntv.core.database.dao.ContentOrderDao
+import tv.own.owntv.core.database.entity.CategoryEntity
 import tv.own.owntv.core.database.entity.ContentOrderEntity
 import tv.own.owntv.core.database.dao.CustomCategoryDao
 import tv.own.owntv.core.database.dao.SourceDao
@@ -133,11 +137,10 @@ class CustomizeViewModel(
         span.cancel()
     }
 
-    /** Categories of the selected section, in their customized order, including hidden ones. */
-    val rows: StateFlow<List<CustomizeCatRow>> = combine(_section, ctx, _visibilityFilter) { s, c, filter ->
-        Triple(s, c, filter)
-    }.flatMapLatest { (type, c, filter) ->
-            if (c.profileId < 0) flowOf(emptyList())
+    /** The selected section's categories, hidden ones included, and the order the rail shows them in. */
+    private val listing: StateFlow<CategoryListing> = combine(_section, ctx) { s, c -> s to c }
+        .flatMapLatest { (type, c) ->
+            if (c.profileId < 0) flowOf(CategoryListing())
             else {
                 val sourceIds = c.sourceIdsFor(type)
                 combine(
@@ -145,49 +148,30 @@ class CustomizeViewModel(
                     customize.observe(c.profileId, type),
                     sourceDao.observeForProfile(c.profileId),
                     profileDao.observeById(c.profileId),
-                ) { cats, cust, sources, profile ->
+                    sortFor(type),
+                ) { cats, cust, sources, profile, sort ->
                     val providerNames = sources.associate { it.id to it.name }.takeIf { sourceIds.size > 1 }
-                    // Provider folders + the user's custom combined categories in ONE list, so
-                    // hide/rename/reorder apply uniformly (their keys share the CustomizeKeys
-                    // namespace). Custom rows carry categoryId = null and no provider name.
                     val visibleCustomCategories = if (profile?.isKids == true) {
                         cust.customCategories.filterNot { tv.own.owntv.core.content.AdultCategoryClassifier.isAdult(it.name) }
                     } else cust.customCategories
                     val visibleProviderCategories = if (profile?.isKids == true) {
                         cats.filterNot { tv.own.owntv.core.content.AdultCategoryClassifier.isAdult(it.name) }
                     } else cats
-                    val entries = visibleCustomCategories.map { cc ->
-                        CustomizeCatRow(
-                            key = cc.id,
-                            categoryId = null,
-                            originalName = cc.name,
-                            displayName = cust.categoryNames[cc.id] ?: cc.name,
-                            hidden = cc.id in cust.hiddenCategories,
-                            renamed = cc.id in cust.categoryNames,
-                            providerName = "Custom",
-                        )
-                    } + visibleProviderCategories.map { cat ->
-                        val key = CustomizeKeys.category(cat)
-                        CustomizeCatRow(
-                            key = key,
-                            categoryId = cat.id,
-                            originalName = cat.name,
-                            displayName = cust.categoryNames[key] ?: cat.name,
-                            hidden = key in cust.hiddenCategories,
-                            renamed = key in cust.categoryNames,
-                            providerName = providerNames?.get(cat.sourceId),
-                        )
-                    }
-                    // A moved category keeps its position; the rest stay in playlist order around it.
-                    val (pinned, rest) = entries.partition { it.key in cust.categoryPositions }
-                    placePinned(rest, pinned.map { it to cust.categoryPositions.getValue(it.key) })
-                        .filter { filter.accepts(it.hidden) }
+                    categoryListing(
+                        visibleProviderCategories, visibleCustomCategories, cust,
+                        alphabetical = sort == SettingsRepository.SortMode.ALPHA,
+                    ) { cat -> providerNames?.get(cat.sourceId) }
                 }
             }
         }
         // Building the list (on a Kids profile, a word check per category) stays off the main thread.
         .flowOn(Dispatchers.Default)
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), CategoryListing())
+
+    /** Categories of the selected section in the rail's order, with the hidden ones in place among them. */
+    val rows: StateFlow<List<CustomizeCatRow>> = combine(listing, _visibilityFilter) { l, filter ->
+        l.rows.filter { filter.accepts(it.hidden) }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
     // --- Span selection (shared machinery, see SpanSelector.kt) ---
 
@@ -222,16 +206,19 @@ class CustomizeViewModel(
 
     // --- Sort (reuses SettingsRepository.SortMode — the same per-section value Browse uses) ---
 
+    /** The sort a section's browse screen uses; its category rail follows it too. */
+    private fun sortFor(type: MediaType): Flow<SettingsRepository.SortMode> = when (type) {
+        MediaType.LIVE -> settings.sortLive
+        MediaType.MOVIE -> settings.sortMovies
+        MediaType.SERIES -> settings.sortSeries
+        MediaType.EPISODE -> flowOf(SettingsRepository.SortMode.PLAYLIST)
+    }
+
     /** Current sort mode for the selected section, for the Sort pill in the header strip. */
     val currentSort: StateFlow<SettingsRepository.SortMode> = combine(ctx, _section) { c, s -> c to s }
         .flatMapLatest { (c, s) ->
             if (c.profileId < 0) flowOf(SettingsRepository.SortMode.PLAYLIST)
-            else when (s) {
-                MediaType.LIVE -> settings.sortLive
-                MediaType.MOVIE -> settings.sortMovies
-                MediaType.SERIES -> settings.sortSeries
-                MediaType.EPISODE -> flowOf(SettingsRepository.SortMode.PLAYLIST)
-            }
+            else sortFor(s)
         }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), SettingsRepository.SortMode.PLAYLIST)
 
@@ -360,14 +347,16 @@ class CustomizeViewModel(
     fun moveToEdge(row: CustomizeCatRow, top: Boolean) =
         moveSingle(row, if (top) MoveKind.TOP else MoveKind.BOTTOM)
 
+    /** Moves are made on the rail's order, the list the saved positions count in, so a category lands
+     *  where the rail shows it. A hidden category is not on the rail and does not move. */
     private fun moveSingle(row: CustomizeCatRow, kind: MoveKind) {
         viewModelScope.launch {
             moveMutex.withLock {
-                val current = rows.value
-                val index = current.indexOfFirst { it.key == row.key }
+                val rail = listing.value.railKeys
+                val index = rail.indexOf(row.key)
                 if (index < 0) return@withLock
-                val reordered = moveBlock(current, index, index, kind) ?: return@withLock
-                customize.saveCategoryMove(ctx.value.profileId, _section.value, reordered.map { it.key }, setOf(row.key))
+                val reordered = moveBlock(rail, index, index, kind) ?: return@withLock
+                customize.saveCategoryMove(ctx.value.profileId, _section.value, reordered, setOf(row.key))
             }
         }
     }
@@ -400,15 +389,16 @@ class CustomizeViewModel(
         val endKey = span.endKey.value ?: endRow.key
         viewModelScope.launch {
             moveMutex.withLock {
-                val current = rows.value
-                val anchorIndex = current.indexOfFirst { it.key == anchorKey }
-                val endIndex = current.indexOfFirst { it.key == endKey }
+                // On the rail's order, as a single move; hidden categories inside the span stay put.
+                val rail = listing.value.railKeys
+                val anchorIndex = rail.indexOf(anchorKey)
+                val endIndex = rail.indexOf(endKey)
                 if (anchorIndex < 0 || endIndex < 0) return@withLock
                 span.setEndKey(endKey)
                 val lo = minOf(anchorIndex, endIndex)
                 val hi = maxOf(anchorIndex, endIndex)
-                val reordered = moveBlock(current, lo, hi, kind) ?: return@withLock
-                customize.saveCategoryMove(ctx.value.profileId, _section.value, reordered.map { it.key }, current.subList(lo, hi + 1).map { it.key })
+                val reordered = moveBlock(rail, lo, hi, kind) ?: return@withLock
+                customize.saveCategoryMove(ctx.value.profileId, _section.value, reordered, rail.subList(lo, hi + 1))
             }
         }
     }
@@ -464,4 +454,72 @@ class CustomizeViewModel(
         bulk.start(entries)
         if (autocleanup) bulk.autoCleanup()
     }
+}
+
+/** Customize's category list for one section ([rows], hidden ones included) and the rail's order ([railKeys]). */
+internal data class CategoryListing(
+    val rows: List<CustomizeCatRow> = emptyList(),
+    val railKeys: List<String> = emptyList(),
+)
+
+/**
+ * Builds [CategoryListing] from a section's provider folders [cats] and custom categories [customs],
+ * both already filtered for a Kids profile. Provider folders and custom categories are ONE list, so
+ * hide/rename/reorder apply uniformly (their keys share the CustomizeKeys namespace); custom rows carry
+ * categoryId = null.
+ *
+ * The rail's order is core's own [railCategories]: hidden ones left out, the sort chip, moved ones at
+ * their saved place. Saved positions count in that list, so Customize shows it and moves on it. The
+ * hidden categories go back in for display only, each after the unmoved category it follows in the sort.
+ */
+internal fun categoryListing(
+    cats: List<CategoryEntity>,
+    customs: List<CustomCategory>,
+    cust: SectionCustomizations,
+    alphabetical: Boolean,
+    providerName: (CategoryEntity) -> String?,
+): CategoryListing {
+    val entries = customs.map { cc ->
+        CustomizeCatRow(
+            key = cc.id,
+            categoryId = null,
+            originalName = cc.name,
+            displayName = cust.categoryNames[cc.id] ?: cc.name,
+            hidden = cc.id in cust.hiddenCategories,
+            renamed = cc.id in cust.categoryNames,
+            providerName = "Custom",
+        )
+    } + cats.map { cat ->
+        val key = CustomizeKeys.category(cat)
+        CustomizeCatRow(
+            key = key,
+            categoryId = cat.id,
+            originalName = cat.name,
+            displayName = cust.categoryNames[key] ?: cat.name,
+            hidden = key in cust.hiddenCategories,
+            renamed = key in cust.categoryNames,
+            providerName = providerName(cat),
+        )
+    }
+    // kids = false: both lists are already filtered.
+    val railKeys = cats.railCategories(cust.copy(customCategories = customs), kids = false, alphabetical = alphabetical)
+        .map { it.key }
+    val natural = if (alphabetical) entries.sortedBy { it.displayName.lowercase() } else entries
+    val hiddenAfter = HashMap<String?, MutableList<CustomizeCatRow>>()
+    var anchor: String? = null
+    natural.forEach { row ->
+        when {
+            row.hidden -> hiddenAfter.getOrPut(anchor) { mutableListOf() } += row
+            row.key !in cust.categoryPositions -> anchor = row.key
+        }
+    }
+    val byKey = entries.associateBy { it.key }
+    val rows = buildList {
+        hiddenAfter[null]?.let(::addAll)
+        railKeys.forEach { key ->
+            byKey[key]?.let(::add)
+            hiddenAfter[key]?.let(::addAll)
+        }
+    }
+    return CategoryListing(rows, railKeys)
 }
