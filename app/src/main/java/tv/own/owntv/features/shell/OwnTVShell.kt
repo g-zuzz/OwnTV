@@ -763,6 +763,10 @@ fun OwnTVShell(
         focusRail()
         Unit
     }
+    // The window holds the screen on while mpv plays (MainActivity), and the Live engine's video surface
+    // does for its own picture — but Audio Mode on the Live engine mounts no surface, so nothing held it:
+    // the TV screensaver started and stopping the activity ended the audio.
+    if (playerMode == PlayerMode.AUDIO && liveOnExo) KeepScreenOnWhilePlaying(liveVm.previewEngine)
 
     // Whichever engine is on the speaker right now — what the rail item pictures and what the media
     // keys act on while the window is docked.
@@ -2317,6 +2321,20 @@ fun OwnTVShell(
             }
         }
     }
+    }
+}
+
+/** Holds the screen on while [engine] plays or buffers without an error — the rule the window follows for mpv. */
+@Composable
+private fun KeepScreenOnWhilePlaying(engine: tv.own.owntv.player.PlaybackEngine) {
+    val playing by engine.isPlaying.collectAsStateWithLifecycle()
+    val buffering by engine.buffering.collectAsStateWithLifecycle()
+    val failed by engine.error.collectAsStateWithLifecycle()
+    val keepAwake = (playing || buffering) && failed == null
+    val view = androidx.compose.ui.platform.LocalView.current
+    DisposableEffect(view, keepAwake) {
+        view.keepScreenOn = keepAwake
+        onDispose { view.keepScreenOn = false }
     }
 }
 
