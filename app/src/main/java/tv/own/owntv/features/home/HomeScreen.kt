@@ -50,6 +50,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
@@ -917,6 +918,8 @@ private fun TrendingHero(
 ) {
     var heroHasFocus by remember { mutableStateOf(false) }
     var resetClock by remember { mutableIntStateOf(0) }
+    // Ticks every 80 ms. Read only by the pager's draw phase (handed over as a lambda): read here, it
+    // recomposed and re-laid out the whole hero 12 times a second while focus sat on the rail.
     var progress by remember { mutableFloatStateOf(0f) }
     val intervalMs = 10_000L
 
@@ -1086,7 +1089,7 @@ private fun TrendingHero(
             TrendingPager(
                 count = items.size,
                 activeIndex = activeIndex,
-                progress = progress,
+                progress = { progress },
                 onNavigate = ::navigate,
                 modifier = Modifier.tracked(track = track),
             )
@@ -1119,7 +1122,7 @@ private fun FoldedHeroLine(item: TrendingHomeItem, start: Dp, height: Dp = Compa
  * [trendingPagerTarget].
  */
 @Composable
-private fun TrendingPager(count: Int, activeIndex: Int, progress: Float, onNavigate: (Int) -> Unit, modifier: Modifier = Modifier) {
+private fun TrendingPager(count: Int, activeIndex: Int, progress: () -> Float, onNavigate: (Int) -> Unit, modifier: Modifier = Modifier) {
     val a = stageAccent
     StageSurface(
         onClick = {},
@@ -1139,22 +1142,27 @@ private fun TrendingPager(count: Int, activeIndex: Int, progress: Float, onNavig
     ) { focused ->
         Row(Modifier.padding(horizontal = 14.mpx, vertical = 12.mpx), horizontalArrangement = Arrangement.spacedBy(8.mpx)) {
             repeat(count) { i ->
-                val fill = when {
-                    i < activeIndex -> 1f
-                    i == activeIndex -> progress
-                    else -> 0f
-                }
+                val fillColor = if (focused && i == activeIndex) a.focus else a.accent
                 Box(
                     Modifier
                         .size(if (i == activeIndex) 70.mpx else 34.mpx, 5.mpx)
                         .clip(RoundedCornerShape(3.mpx))
-                        .background(StageColors.Ink.copy(alpha = if (focused) 0.28f else 0.18f)),
-                ) {
-                    Box(
-                        Modifier.fillMaxWidth(fill).height(5.mpx)
-                            .background(if (focused && i == activeIndex) a.focus else a.accent),
-                    )
-                }
+                        .background(StageColors.Ink.copy(alpha = if (focused) 0.28f else 0.18f))
+                        // The fill is drawn, not laid out, so the current segment's 80 ms tick costs one
+                        // redraw and no recomposition. From the start edge, as a filling child did.
+                        .drawBehind {
+                            val fill = when {
+                                i < activeIndex -> 1f
+                                i == activeIndex -> progress().coerceIn(0f, 1f)
+                                else -> 0f
+                            }
+                            if (fill > 0f) {
+                                val w = size.width * fill
+                                val x = if (layoutDirection == androidx.compose.ui.unit.LayoutDirection.Rtl) size.width - w else 0f
+                                drawRect(fillColor, topLeft = androidx.compose.ui.geometry.Offset(x, 0f), size = size.copy(width = w))
+                            }
+                        },
+                )
             }
         }
     }
