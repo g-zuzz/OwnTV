@@ -49,6 +49,7 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
@@ -352,9 +353,10 @@ private fun LiveRow() {
     val red = Color(0xFFFF5A4F)
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.mpx)) {
         // Animations Off: a steady dot. The pulse is not run at all (never a 0 ms infinite transition).
-        val alpha = if (animationsOn) pulse() else 1f
+        // Read in the draw phase, so each pulse frame redraws the dot without recomposing the row.
+        val alpha = if (animationsOn) pulse() else null
         Box(
-            Modifier.size(7.mpx).alpha(alpha).drawBehind {
+            Modifier.size(7.mpx).then(if (alpha != null) Modifier.graphicsLayer { this.alpha = alpha.value; clip = true } else Modifier).drawBehind {
                 drawBoxShadow(red, 8.mpx.toPx(), size.minDimension / 2f)
                 drawCircle(red)
             },
@@ -364,14 +366,13 @@ private fun LiveRow() {
 }
 
 @Composable
-private fun pulse(): Float {
+private fun pulse(): androidx.compose.runtime.State<Float> {
     val transition = rememberInfiniteTransition(label = "liveDot")
-    val a by transition.animateFloat(
+    return transition.animateFloat(
         initialValue = 0.35f, targetValue = 1f,
         animationSpec = infiniteRepeatable(tween(700, easing = LinearEasing), RepeatMode.Reverse),
         label = "liveDotAlpha",
     )
-    return a
 }
 
 /**

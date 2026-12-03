@@ -2,12 +2,6 @@ package tv.own.owntv.player
 
 import tv.own.owntv.ui.theme.hudShade
 import tv.own.owntv.ui.theme.hudInk
-import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -17,18 +11,23 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.tv.material3.Text
+import kotlinx.coroutines.delay
 import org.koin.compose.koinInject
 import tv.own.owntv.R
 import tv.own.owntv.core.recording.RecordingActivityTracker
@@ -55,26 +54,26 @@ fun RecordingBadge(modifier: Modifier = Modifier) {
 
     val animation by settings.animationLevel.collectAsStateWithLifecycle(initialValue = AnimationLevel.FULL)
 
-    // The pulse is what makes a red dot read as "recording" rather than as an error marker — but with
-    // Animations off there is NO transition started at all, rather than one scaled to zero.
+    // The blink is what makes a red dot read as "recording" rather than as an error marker; with
+    // Animations off the dot stays lit and nothing runs.
     //
-    // That distinction is the whole reason this is written as a branch: an infinite animation whose
-    // duration had been scaled to 0 ms is what crashed the app in 4.2.3, from the LIVE badge in this
-    // very HUD. `AnimationLevel.scale(...)` returning 0 must never reach `infiniteRepeatable`.
-    val dotAlpha = if (animation == AnimationLevel.OFF) {
-        1f
-    } else {
-        val transition = rememberInfiniteTransition(label = "rec")
-        val pulse by transition.animateFloat(
-            initialValue = 1f,
-            targetValue = 0.25f,
-            animationSpec = infiniteRepeatable(
-                animation = tween(durationMillis = PULSE_MS, easing = LinearEasing),
-                repeatMode = RepeatMode.Reverse,
-            ),
-            label = "recPulse",
-        )
-        pulse
+    // A stepped blink, not a smooth pulse: this sits over full-screen video for as long as a recording
+    // runs, and an infinite animation makes the UI draw a new frame on every vsync over the picture,
+    // on a box that is also decoding it. Flipping once a second costs one frame a second. The value is
+    // read in the draw phase, so a flip redraws the dot without recomposing the badge.
+    val blink = animation != AnimationLevel.OFF
+    var dim by remember { mutableStateOf(false) }
+    if (blink) {
+        LaunchedEffect(Unit) {
+            try {
+                while (true) {
+                    delay(BLINK_MS)
+                    dim = !dim
+                }
+            } finally {
+                dim = false
+            }
+        }
     }
 
     Row(
@@ -89,7 +88,7 @@ fun RecordingBadge(modifier: Modifier = Modifier) {
         Box(
             Modifier
                 .size(8.dp)
-                .alpha(dotAlpha)
+                .graphicsLayer { alpha = if (dim) DIM_ALPHA else 1f }
                 .clip(CircleShape)
                 .background(RecordingRed),
         )
@@ -105,4 +104,5 @@ fun RecordingBadge(modifier: Modifier = Modifier) {
 /** The same warning red the rest of the app uses for a failure, which is also what a REC dot is. */
 private val RecordingRed = Color(0xFFEF4444)
 
-private const val PULSE_MS = 900
+private const val BLINK_MS = 1_000L
+private const val DIM_ALPHA = 0.25f
