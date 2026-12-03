@@ -19,7 +19,6 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
@@ -147,18 +146,32 @@ fun OwnTVShell(
 
     val scope = rememberCoroutineScope()
     val sidebarFocus = remember { FocusRequester() }
+    var focusedLayer by remember { mutableStateOf(ShellLayer.SIDEBAR) }
+    // Focus on a top-right pill (reached from the rail) is not "in the rail": the rail closes, so its
+    // scrim never covers the pill that holds focus.
+    var clusterFocused by remember { mutableStateOf(false) }
+    // Whether the rail *looks* focused. Focus also lands on the rail by itself — for a moment while a
+    // page swaps, or for as long as a series is still loading and has nothing to focus — and showing
+    // those visits opened the floating rail and restarted its hide delay, so it popped up on every
+    // page (#7.1). So a visit opens it only when it was meant: within [RAIL_KEY_WINDOW_MS] of ◀ / ▶ or
+    // of [focusRail], or once a key is pressed while the rail holds focus.
+    var railFocused by remember { mutableStateOf(false) }
     // When focus was last sent to the rail on purpose: ◀ / ▶ from the content, or the app itself
     // ([focusRail]). A rail visit that follows neither does not open the floating rail (#7.1).
-    var railKeyAt by remember { mutableLongStateOf(0L) }
+    // A plain holder, not snapshot state: it is written on every ◀ / ▶ anywhere in the app, and as
+    // state each of those writes re-ran this whole shell. Only the focus checks read it.
+    val railKeyAt = remember { LongArray(1) }
     val focusRail = {
-        railKeyAt = android.os.SystemClock.uptimeMillis()
+        railKeyAt[0] = android.os.SystemClock.uptimeMillis()
         runCatching { sidebarFocus.requestFocus() }
+        // Focus that is already on the rail (at start-up it counts as there before anything is
+        // focused) does not move, so the focus check below never runs again: open the rail here.
+        if (focusedLayer == ShellLayer.SIDEBAR && !clusterFocused) railFocused = true
         Unit
     }
     val contentFocusManager = androidx.compose.ui.platform.LocalFocusManager.current
     val contentLtr = androidx.compose.ui.platform.LocalLayoutDirection.current == androidx.compose.ui.unit.LayoutDirection.Ltr
     val homeFirstRowFocus = remember { FocusRequester() }
-    var focusedLayer by remember { mutableStateOf(ShellLayer.SIDEBAR) }
     var showExit by remember { mutableStateOf(false) }
     var showAvatarPicker by remember { mutableStateOf(false) }
     var showAvatarChooser by remember { mutableStateOf(false) }
@@ -779,19 +792,11 @@ fun OwnTVShell(
     }
     // Auto-hide: once focus has been in the content for the chosen delay, the capsule slides away.
     var railIdleHidden by remember { mutableStateOf(false) }
-    // Focus on a top-right pill (reached from the rail) is not "in the rail": the rail closes, so its
-    // scrim never covers the pill that holds focus.
-    var clusterFocused by remember { mutableStateOf(false) }
     val railHasFocus = focusedLayer == ShellLayer.SIDEBAR && !clusterFocused
-    // Whether the rail *looks* focused. Focus also lands on the rail by itself — for a moment while a
-    // page swaps, or for as long as a series is still loading and has nothing to focus — and showing
-    // those visits opened the floating rail and restarted its hide delay, so it popped up on every
-    // page (#7.1). So a visit opens it only when it was meant: within [RAIL_KEY_WINDOW_MS] of ◀ / ▶ or
-    // of [focusRail], or once a key is pressed while the rail holds focus.
-    var railFocused by remember { mutableStateOf(false) }
-    // Keyed on [railKeyAt] too: at start-up focus already counts as on the rail before [focusRail] runs.
-    LaunchedEffect(railHasFocus, railKeyAt) {
-        railFocused = railHasFocus && android.os.SystemClock.uptimeMillis() - railKeyAt <= RAIL_KEY_WINDOW_MS
+    // Focus arriving on the rail (or leaving it). A ◀ / ▶ that lands on the rail stamped [railKeyAt]
+    // just before; [focusRail] and a key pressed on the rail open it themselves.
+    LaunchedEffect(railHasFocus) {
+        railFocused = railHasFocus && android.os.SystemClock.uptimeMillis() - railKeyAt[0] <= RAIL_KEY_WINDOW_MS
     }
     LaunchedEffect(railFocused, navStyle, navHideAfterMs) {
         railIdleHidden = false
@@ -1107,7 +1112,7 @@ fun OwnTVShell(
         modifier = modifier.fillMaxSize().background(shellBase)
             .onPreviewKeyEvent { e ->
                 if (e.type == KeyEventType.KeyDown) {
-                    if (e.key == Key.DirectionLeft || e.key == Key.DirectionRight) railKeyAt = android.os.SystemClock.uptimeMillis()
+                    if (e.key == Key.DirectionLeft || e.key == Key.DirectionRight) railKeyAt[0] = android.os.SystemClock.uptimeMillis()
                     // A key pressed on the rail is the user using it, however focus got there.
                     if (railHasFocus) railFocused = true
                 }
