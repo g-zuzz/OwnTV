@@ -35,6 +35,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.mapLatest
 import kotlinx.coroutines.flow.onEach
@@ -657,6 +658,24 @@ class LiveViewModel(
 
     /** The locked provider folders not open this session: their channels leave every count. */
     private val sealedCategoryIds: Flow<Set<Long>> = custom.map { it.sealedCategoryIds }.distinctUntilChanged()
+
+    /**
+     * The profile nothing can refuse a channel to: it exists, is not a kids profile and has no category
+     * lock. [playChannel] skips its access check for it, which otherwise reads the profile and category
+     * rows and parses the whole Customize store on every tune, CH+/- included. Any other profile, or
+     * the new one after a switch until this has caught up, still gets the full check.
+     */
+    private val unrestrictedProfileId: StateFlow<Long?> = ctx
+        .map { it.profileId }
+        .distinctUntilChanged()
+        .flatMapLatest { pid ->
+            if (pid < 0) flowOf(null)
+            else combine(profileDao.observeById(pid), customize.observeHasLocks(pid)) { profile, locks ->
+                pid.takeIf { profile != null && !profile.isKids && !locks }
+            }
+        }
+        .flowOn(Dispatchers.Default)
+        .stateIn(viewModelScope, SharingStarted.Eagerly, null)
 
     /** Customizations + resolved hidden-category ids, bundled so the list pipeline takes one flow. */
     private data class CustState(val cust: SectionCustomizations, val hiddenCats: Set<Long>)
@@ -1873,7 +1892,9 @@ class LiveViewModel(
      *  so the in-flight rebuild it owns isn't killed by its own play. */
     private suspend fun playChannel(channel: ChannelEntity) {
         val pid = currentProfileId() ?: return
-        if (!tv.own.owntv.core.content.AdultCategoryClassifier.allows(pid, channel.categoryId, profileDao, categoryDao) || customize.sealsCategory(pid, channel.categoryId)) return
+        if (pid != unrestrictedProfileId.value &&
+            (!tv.own.owntv.core.content.AdultCategoryClassifier.allows(pid, channel.categoryId, profileDao, categoryDao) || customize.sealsCategory(pid, channel.categoryId))
+        ) return
         // Live TV set to play externally: hand the channel over instead of tuning an in-app engine.
         // History is still recorded, so the channel shows up in History/Recently watched either way.
         // A protected channel stays in-app whatever this setting says: no standard intent extra
