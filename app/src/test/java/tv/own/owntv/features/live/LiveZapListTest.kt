@@ -81,6 +81,39 @@ class LiveZapListTest {
     }
 
     @Test
+    fun `a partly loaded browse list is replaced by the longer read, so CH plus does not wrap early`() {
+        val longer = (1L..8L).map(::channel)
+        val h = Harness()
+        h.playing = 3
+        h.zap.armFromBrowse(list, title = "All", key = LiveKey.All, categoryId = null, complete = { longer })
+        h.await("the longer list") { h.zap.channels.value == longer }
+        h.playing = 5
+        assertEquals(6L, h.zap.next(1)?.id) // the loaded part would have wrapped to 1 here
+        assertEquals(LiveKey.All, h.zap.key.value)
+        h.stop()
+    }
+
+    @Test
+    fun `the longer read is dropped when another list is armed first or the playing channel is not in it`() {
+        val h = Harness()
+        h.playing = 3
+        var release = false
+        h.zap.armFromBrowse(list, title = null, key = LiveKey.All, categoryId = null, complete = {
+            while (!release) delay(2)
+            (1L..8L).map(::channel)
+        })
+        h.zap.armFromBrowse(list.take(4), title = "Favorites", key = LiveKey.Favorites, categoryId = null)
+        release = true
+        runBlocking { delay(40) }
+        assertEquals(list.take(4), h.zap.channels.value)
+
+        h.zap.armFromBrowse(list, title = null, key = LiveKey.All, categoryId = null, complete = { (10L..20L).map(::channel) })
+        runBlocking { delay(40) }
+        assertEquals(list, h.zap.channels.value)
+        h.stop()
+    }
+
+    @Test
     fun `a single-channel list cannot be zapped`() {
         val h = Harness()
         h.zap.armFromBrowse(list.take(1), title = null, key = null, categoryId = null)
