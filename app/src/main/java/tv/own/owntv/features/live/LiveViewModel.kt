@@ -733,7 +733,9 @@ class LiveViewModel(
         // Rebuild the pager when a folder gains/loses manual order: the fast-path plain
         // PagingSource doesn't observe content_order, so the switch must recreate it.
         .combine(orderedContexts) { args, _ -> args }
-        .flatMapLatest { (key, c, query, sort, cs) ->
+        .flatMapLatest { args ->
+            val (key, c, query, sort, cs) = args
+            pagerArgs = args
             // Customizations are applied to each fresh PagingData inside the pager chain — a PagingData
             // that the UI already collected must never be re-transformed (Paging forbids re-collection,
             // which is why hiding a channel used to crash). A customization change re-creates the pager.
@@ -741,23 +743,55 @@ class LiveViewModel(
                 pagingSource(key, c, query, sort)
             }.flow.map { paging ->
                 val cust = cs.cust
-                val hiddenCats = cs.hiddenCats
-                val movedFrom = cust.movedFromOrigin
-                if (cust.hiddenItems.isEmpty() && cust.itemNames.isEmpty() && hiddenCats.isEmpty() && movedFrom.isEmpty() && cust.sealedCategories.isEmpty()) paging
+                if (cs.plain) paging
                 else paging
-                    .filter { ch ->
-                        isChannelVisible(ch, cust, hiddenCats, key) &&
-                            // Moved-out items leave ONLY their origin folder (they stay in All/search).
-                            (movedFrom[CustomizeKeys.channel(ch)]?.let { origin ->
-                                key !is LiveKey.Folder || origin != folderContextKeys.value[key.id]
-                            } ?: true)
-                    }
+                    .filter { ch -> shownInBrowse(ch, key, cs) }
                     .map { ch -> cust.itemNames[CustomizeKeys.channel(ch)]?.let { ch.copy(name = it) } ?: ch }
             }
         }
         .cachedIn(viewModelScope)
 
     private data class Args(val key: LiveKey, val ctx: Ctx, val query: String, val sort: SettingsRepository.SortMode, val cs: CustState)
+
+    /** What the channel list's current pager was built from — [browseWindow] reads the same list. */
+    @Volatile private var pagerArgs: Args? = null
+
+    /** Nothing customised that the channel list would have to filter out or rename. */
+    private val CustState.plain: Boolean
+        get() = cust.hiddenItems.isEmpty() && cust.itemNames.isEmpty() && hiddenCats.isEmpty() &&
+            cust.movedFromOrigin.isEmpty() && cust.sealedCategories.isEmpty()
+
+    /** Whether the channel list for [key] shows [ch]. */
+    private fun shownInBrowse(ch: ChannelEntity, key: LiveKey, cs: CustState): Boolean =
+        isChannelVisible(ch, cs.cust, cs.hiddenCats, key) &&
+            // Moved-out items leave ONLY their origin folder (they stay in All/search).
+            (cs.cust.movedFromOrigin[CustomizeKeys.channel(ch)]?.let { origin ->
+                key !is LiveKey.Folder || origin != folderContextKeys.value[key.id]
+            } ?: true)
+
+    /**
+     * Up to [limit] rows of the channel list for [key] from [offset], read in one go with the list's own
+     * query, order, hides and renames: the zap list for a channel opened from a list only partly paged
+     * in. Empty when the list has changed since or cannot be read.
+     */
+    private suspend fun browseWindow(key: LiveKey, offset: Int, limit: Int): List<ChannelEntity> {
+        val args = pagerArgs?.takeIf { it.key == key } ?: return emptyList()
+        val source = pagingSource(key, args.ctx, args.query, args.sort)
+        val result = try {
+            source.load(PagingSource.LoadParams.Refresh(offset, limit, false))
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            null // the loaded part stays the zap list
+        } finally {
+            source.invalidate() // stops it watching the tables
+        }
+        val rows = (result as? PagingSource.LoadResult.Page)?.data ?: return emptyList()
+        val cs = args.cs
+        return if (cs.plain) rows
+        else rows.filter { shownInBrowse(it, key, cs) }
+            .map { ch -> cs.cust.itemNames[CustomizeKeys.channel(ch)]?.let { ch.copy(name = it) } ?: ch }
+    }
 
     /** Hide the focused channel from all lists (undo via Settings → Customize → Hidden channels). */
     fun hideChannel(channel: ChannelEntity) {
@@ -1518,8 +1552,9 @@ class LiveViewModel(
 
     /** Open a channel fullscreen, preserving the browse context it was launched from. The channel's
      *  provider category is metadata (used by [previewCategoryName]); it must not replace Favorites,
-     *  History, All, a custom category, or the provider folder the user is actually browsing. */
-    fun watchFullscreen(channel: ChannelEntity, list: List<ChannelEntity>) {
+     *  History, All, a custom category, or the provider folder the user is actually browsing.
+     *  [position] is the channel's row in that list and [total] its length, loaded or not. */
+    fun watchFullscreen(channel: ChannelEntity, list: List<ChannelEntity>, position: Int = -1, total: Int = list.size) {
         // Opened with no browse list behind it — the catch-up programme dialog does exactly this. Without
         // a zap list, CH+/CH− and the channel-list button are dead for the rest of the session, so rebuild
         // the channel's own category the way the Guide/Search path does.
@@ -1529,6 +1564,9 @@ class LiveViewModel(
             return
         }
         val key = _selected.value
+        // Only part of a long list is paged in: it goes in at once, then a bounded read of the list
+        // around the channel replaces it, so CH± does not wrap at the loaded part's ends.
+        val offset = (position - ZAP_LIST_LIMIT / 2).coerceAtMost(total - ZAP_LIST_LIMIT).coerceAtLeast(0)
         zapList.armFromBrowse(
             channels = list,
             title = railItems.value.firstOrNull { it.key == key }?.title,
@@ -1536,6 +1574,7 @@ class LiveViewModel(
             // Hand the key out so the overlay can name them properly instead of "All channels".
             key = key,
             categoryId = (key as? LiveKey.Folder)?.id,
+            complete = if (position < 0 || total <= list.size) null else suspend { browseWindow(key, offset, ZAP_LIST_LIMIT) },
         )
         ensurePlaying(channel)
     }

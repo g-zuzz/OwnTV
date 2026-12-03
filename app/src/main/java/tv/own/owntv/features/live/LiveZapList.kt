@@ -4,6 +4,7 @@ import android.util.Log
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -150,15 +151,28 @@ class LiveZapList(
     }
 
     /** Adopt a list the caller already has — the browse rail a channel was opened from, which must not
-     *  be replaced by the channel's provider-category metadata. */
+     *  be replaced by the channel's provider-category metadata.
+     *
+     *  When [channels] is only the part of a longer list that was paged in, [complete] reads more of
+     *  that same list (bounded). It replaces [channels] once read — CH± would otherwise wrap at the
+     *  loaded part's ends — unless something else was armed meanwhile (that cancels it), it is no
+     *  longer, or it lacks the channel now playing. */
     fun armFromBrowse(
         channels: List<ChannelEntity>,
         title: String?,
         key: LiveKey?,
         categoryId: Long?,
+        complete: (suspend () -> List<ChannelEntity>)? = null,
     ) {
         loadJob?.cancel()
         publish(channels, categoryId = categoryId, title = title, key = key)
+        if (complete == null) return
+        loadJob = scope.launch {
+            val more = complete()
+            ensureActive() // cancelled while it read: another list was armed, and it stands
+            val playing = playingChannelId()
+            if (more.size > list.size && (playing == null || more.any { it.id == playing })) replace(more)
+        }
     }
 
     /**

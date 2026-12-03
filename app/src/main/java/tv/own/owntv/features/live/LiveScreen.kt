@@ -878,7 +878,9 @@ fun LiveScreen(
                                         when (okAction(previewOnOk, effectivePreview && previewShown, paneChannel?.id, channel.id)) {
                                             OkAction.PREVIEW -> vm.playPreview(channel)
                                             OkAction.WATCH -> {
-                                                vm.watchFullscreen(channel, channels.itemSnapshotList.items.filterNotNull())
+                                                // The row number and the list's full length: a list only partly
+                                                // paged in is read further for CH± (see watchFullscreen).
+                                                vm.watchFullscreen(channel, channels.itemSnapshotList.items.filterNotNull(), index, channels.itemCount)
                                                 if (!externalPlayerOn) onFullscreen()
                                             }
                                         }
