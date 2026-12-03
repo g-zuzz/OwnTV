@@ -328,7 +328,7 @@ fun LiveScreen(
         val targetId = contextChannelId
         if (targetId == null) { runCatching { selFocus.requestFocus() }; return }
 
-        val idx = channels.itemSnapshotList.items.indexOfFirst { it.id == targetId }
+        val idx = channels.itemSnapshotList.indexOfFirst { it?.id == targetId }
         if (idx >= 0) {
             revealRow(idx)
             withFrameNanos { } // wait one frame so the row is laid out and contextFocus is attached
@@ -456,7 +456,7 @@ fun LiveScreen(
     LaunchedEffect(restoreFocus, channels.itemCount) {
         if (!restoreFocus || channels.itemCount == 0) return@LaunchedEffect
         val ch = previewChannel
-        val idx = if (ch != null) channels.itemSnapshotList.items.indexOfFirst { it.id == ch.id } else -1
+        val idx = if (ch != null) channels.itemSnapshotList.indexOfFirst { it?.id == ch.id } else -1
         if (idx >= 0) {
             revealRow(idx)
             delay(60)
@@ -531,7 +531,7 @@ fun LiveScreen(
         scope.launch {
             if (channels.itemCount > 0) {
                 val targetIdx = if (targetId != null) {
-                    channels.itemSnapshotList.items.indexOfFirst { it.id == targetId }.takeIf { it >= 0 } ?: 0
+                    channels.itemSnapshotList.indexOfFirst { it?.id == targetId }.takeIf { it >= 0 } ?: 0
                 } else 0
                 revealRow(targetIdx)
                 withFrameNanos { }
@@ -701,14 +701,14 @@ fun LiveScreen(
                         currentTargetIndex = {
                             val pc = previewChannel
                             if (pc != null) {
-                                val idx = channels.itemSnapshotList.items.indexOfFirst { it.id == pc.id }
+                                val idx = channels.itemSnapshotList.indexOfFirst { it?.id == pc.id }
                                 if (idx >= 0) idx else effectiveListState.firstVisibleItemIndex
                             } else {
                                 effectiveListState.firstVisibleItemIndex
                             }
                         },
                         onJumpToIndex = { idx ->
-                            val target = channels.itemSnapshotList.items.getOrNull(idx)?.id
+                            val target = channels.itemSnapshotList.getOrNull(idx)?.id
                             scope.launch {
                                 runCatching { effectiveListState.scrollToItem(idx) }
                                 withFrameNanos { }
