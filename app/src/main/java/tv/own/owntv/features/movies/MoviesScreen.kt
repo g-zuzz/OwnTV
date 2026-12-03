@@ -35,6 +35,7 @@ import tv.own.owntv.features.shell.components.VodSortTool
 import tv.own.owntv.features.shell.components.VodFixedSortTool
 import tv.own.owntv.features.shell.components.VodStepper
 import tv.own.owntv.features.shell.components.VodTitleInfo
+import tv.own.owntv.features.shell.components.VodTitleScope
 import tv.own.owntv.features.shell.components.cinematicQualityBadges
 import tv.own.owntv.features.shell.components.vodCategoryEntries
 import tv.own.owntv.features.shell.components.vodCount
@@ -71,6 +72,7 @@ import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.mutableStateMapOf
@@ -428,8 +430,17 @@ fun MoviesScreen(
     // the posters and the details card (Poster panel 0% = no card); Cinematic = the sheet and the hero height.
     val panelShares = rememberPanelShares(PanelSection.MOVIES, settingsVm)
     val cinematicSheetPct by settingsVm.cinematicSheetWidth(PanelSection.MOVIES).collectAsStateWithLifecycle()
-    val selectedMeta = selectedMovieMeta?.takeIf { it.movieId == selectedMovie?.id }?.cache
-    val titleInfo = selectedMovie?.takeUnless { selectedItem?.sealed == true || movies.itemCount == 0 }?.let { movieTitleInfo(it, selectedMeta, metadataMode.tmdbWins) }
+    // The focused title changes on every D-pad step. It is derived here but read only by the hero, the
+    // backdrop and the details card (VodTitleScope), so a step does not re-run this whole screen.
+    val titleSealed = selectedItem?.sealed == true
+    val tmdbWins = metadataMode.tmdbWins
+    val titleInfo = remember(titleSealed, tmdbWins, movies) {
+        derivedStateOf {
+            val movie = selectedMovie
+            val meta = selectedMovieMeta?.takeIf { it.movieId == movie?.id }?.cache
+            movie?.takeUnless { titleSealed || movies.itemCount == 0 }?.let { movieTitleInfo(it, meta, tmdbWins) }
+        }
+    }
     val (categoryEntries, groupsHeading) = vodCategoryEntries(railItems, railCounts, playlistMarks, series = false)
     val headerLabel = if (selectedItem?.key is LiveKey.Folder || selectedItem?.key is LiveKey.Custom) ProviderTags.parse(selectedLabel).name else selectedLabel
 
@@ -476,7 +487,11 @@ fun MoviesScreen(
             }
         }
     }
-    val targetMovieId = if (rememberMovies) perCategoryMovieIds[selectedKey] ?: selectedMovie?.id else selectedMovie?.id
+    // The title focus returns to. Read only by the titles that are or were the target (below), so moving
+    // the cursor redraws those two, not every title on screen.
+    val targetMovieId = remember {
+        derivedStateOf { if (rememberMovies) perCategoryMovieIds[selectedKey] ?: selectedMovie?.id else selectedMovie?.id }
+    }
     val openMenu: (MovieEntity, Int) -> Unit = { movie, index -> contextMovie = movie; contextMovieId = movie.id; contextMovieIndex = index }
     val onMovieFocus: (MovieEntity) -> Unit = { movie ->
         vm.onMovieFocused(movie)
@@ -525,7 +540,7 @@ fun MoviesScreen(
         )
         .focusProperties {
             onEnter = {
-                val landed = (targetMovieId != null && focusCurrentTitle()) || runCatching { firstItemFocus.requestFocus() }.getOrDefault(false)
+                val landed = (targetMovieId.value != null && focusCurrentTitle()) || runCatching { firstItemFocus.requestFocus() }.getOrDefault(false)
                 // Landed on a title: stop the default entry, which would go on to the search field.
                 if (landed) cancelFocusChange()
             }
@@ -568,12 +583,12 @@ fun MoviesScreen(
             val heroH = if (panelShares != null) maxHeight * (cinematicDetailsPct / 100f) else 464.mpx
             val toolTop = 122.mpx + heroH
             Box(Modifier.fillMaxSize().then(if (categoriesOpen) Modifier.graphicsLayer { alpha = 0.36f } else Modifier)) {
-                VodCinematicBackdrop(titleInfo?.backdropUrl, series = false, Modifier.align(Alignment.TopEnd))
+                VodTitleScope(titleInfo) { VodCinematicBackdrop(it?.backdropUrl, series = false, Modifier.align(Alignment.TopEnd)) }
                 VodHeader(
                     section = stringResource(R.string.common_nav_movies), category = headerLabel, count = vodCount(false, count).takeUnless { sealed },
                     showChevron = true, modifier = Modifier.padding(start = fx(84), top = 52.mpx).width(fx(900)),
                 )
-                titleInfo?.let { VodHero(it, Modifier.padding(start = fx(84), top = 122.mpx).width(fx(1000)).height(heroH)) }
+                VodTitleScope(titleInfo) { info -> info?.let { VodHero(it, Modifier.padding(start = fx(84), top = 122.mpx).width(fx(1000)).height(heroH)) } }
                 Column(Modifier.padding(top = toolTop).fillMaxSize().then(paneModifier)) {
                     Row(
                         Modifier.padding(start = fx(68), end = fx(64)).fillMaxWidth()
@@ -616,6 +631,7 @@ fun MoviesScreen(
                             ) {
                                 items(count = movies.itemCount, key = movies.itemKey { it.id }, contentType = movies.itemContentType { "movie" }) { index ->
                                     val movie = movies[index] ?: return@items
+                                    val isTarget by remember(movie.id) { derivedStateOf { targetMovieId.value == movie.id } }
                                     val prog = movieProgress[movie.id]
                                     val done = prog?.let { vm.isMovieCompleted(it) } == true
                                     StagePoster(
@@ -630,7 +646,7 @@ fun MoviesScreen(
                                             .gridFocusTarget(
                                                 itemId = movie.id, index = index,
                                                 contextId = contextMovieId, contextFocus = contextFocus,
-                                                selectedId = targetMovieId, selectedFocus = selFocus,
+                                                selectedId = if (isTarget) movie.id else null, selectedFocus = selFocus,
                                                 firstItemFocus = firstItemFocus,
                                             )
                                             .onFocusChanged { if (it.isFocused) onMovieFocus(movie) }
@@ -737,6 +753,7 @@ fun MoviesScreen(
                         ) {
                             items(count = movies.itemCount, key = movies.itemKey { it.id }, contentType = movies.itemContentType { "movie" }) { index ->
                                 val movie = movies[index] ?: return@items
+                                val isTarget by remember(movie.id) { derivedStateOf { targetMovieId.value == movie.id } }
                                 val prog = movieProgress[movie.id]
                                 val done = prog?.let { vm.isMovieCompleted(it) } == true
                                 VodListRow(
@@ -752,7 +769,7 @@ fun MoviesScreen(
                                         .gridFocusTarget(
                                             itemId = movie.id, index = index,
                                             contextId = contextMovieId, contextFocus = contextFocus,
-                                            selectedId = targetMovieId, selectedFocus = selFocus,
+                                            selectedId = if (isTarget) movie.id else null, selectedFocus = selFocus,
                                             firstItemFocus = firstItemFocus,
                                         )
                                         .focusRequester(stepper.focus(index))
@@ -789,6 +806,7 @@ fun MoviesScreen(
                         ) {
                             items(count = movies.itemCount, key = movies.itemKey { it.id }, contentType = movies.itemContentType { "movie" }) { index ->
                                 val movie = movies[index] ?: return@items
+                                val isTarget by remember(movie.id) { derivedStateOf { targetMovieId.value == movie.id } }
                                 val prog = movieProgress[movie.id]
                                 val done = prog?.let { vm.isMovieCompleted(it) } == true
                                 StagePoster(
@@ -804,7 +822,7 @@ fun MoviesScreen(
                                         .gridFocusTarget(
                                             itemId = movie.id, index = index,
                                             contextId = contextMovieId, contextFocus = contextFocus,
-                                            selectedId = targetMovieId, selectedFocus = selFocus,
+                                            selectedId = if (isTarget) movie.id else null, selectedFocus = selFocus,
                                             firstItemFocus = firstItemFocus,
                                         )
                                         .onFocusChanged { if (it.isFocused) onMovieFocus(movie) }
@@ -818,15 +836,17 @@ fun MoviesScreen(
                 }
             }
             if (cardShown) {
-                VodDetailsCard(
-                    info = titleInfo,
-                    hints = listOf(playHint, optionsHint),
-                    series = false,
-                    modifier = Modifier
-                        .padding(start = rightEdge - cardW, top = if (locked) 0.mpx else 118.mpx, bottom = if (locked) 0.mpx else 32.mpx)
-                        .width(cardW)
-                        .fillMaxHeight(),
-                )
+                VodTitleScope(titleInfo) { info ->
+                    VodDetailsCard(
+                        info = info,
+                        hints = listOf(playHint, optionsHint),
+                        series = false,
+                        modifier = Modifier
+                            .padding(start = rightEdge - cardW, top = if (locked) 0.mpx else 118.mpx, bottom = if (locked) 0.mpx else 32.mpx)
+                            .width(cardW)
+                            .fillMaxHeight(),
+                    )
+                }
             }
         }
 

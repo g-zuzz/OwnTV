@@ -36,6 +36,7 @@ import tv.own.owntv.features.shell.components.VodSortTool
 import tv.own.owntv.features.shell.components.VodFixedSortTool
 import tv.own.owntv.features.shell.components.VodStepper
 import tv.own.owntv.features.shell.components.VodTitleInfo
+import tv.own.owntv.features.shell.components.VodTitleScope
 import tv.own.owntv.features.shell.components.cinematicQualityBadges
 import tv.own.owntv.features.shell.components.vodCategoryEntries
 import tv.own.owntv.features.shell.components.vodCount
@@ -93,6 +94,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -501,8 +503,17 @@ private fun SeriesGrid(
     // the posters and the details card (Poster panel 0% = no card); Cinematic = the sheet and the hero height.
     val panelShares = rememberPanelShares(PanelSection.SERIES, settingsVm)
     val cinematicSheetPct by settingsVm.cinematicSheetWidth(PanelSection.SERIES).collectAsStateWithLifecycle()
-    val selectedMeta = selectedSeriesMeta?.takeIf { it.seriesId == selectedSeries?.id }?.cache
-    val titleInfo = selectedSeries?.takeUnless { selectedItem?.sealed == true || series.itemCount == 0 }?.let { seriesTitleInfo(it, selectedMeta, metadataMode.tmdbWins) }
+    // The focused show changes on every D-pad step. It is derived here but read only by the hero, the
+    // backdrop and the details card (VodTitleScope), so a step does not re-run this whole screen.
+    val titleSealed = selectedItem?.sealed == true
+    val tmdbWins = metadataMode.tmdbWins
+    val titleInfo = remember(titleSealed, tmdbWins, series) {
+        derivedStateOf {
+            val show = selectedSeries
+            val meta = selectedSeriesMeta?.takeIf { it.seriesId == show?.id }?.cache
+            show?.takeUnless { titleSealed || series.itemCount == 0 }?.let { seriesTitleInfo(it, meta, tmdbWins) }
+        }
+    }
     val (categoryEntries, groupsHeading) = vodCategoryEntries(railItems, railCounts, playlistMarks, series = true)
     val headerLabel = if (selectedItem?.key is LiveKey.Folder || selectedItem?.key is LiveKey.Custom) ProviderTags.parse(selectedLabel).name else selectedLabel
 
@@ -549,7 +560,11 @@ private fun SeriesGrid(
             }
         }
     }
-    val targetSeriesId = if (rememberSeries) perCategorySeriesIds[selectedKey] ?: selectedSeries?.id else selectedSeries?.id
+    // The show focus returns to. Read only by the shows that are or were the target (below), so moving
+    // the cursor redraws those two, not every show on screen.
+    val targetSeriesId = remember {
+        derivedStateOf { if (rememberSeries) perCategorySeriesIds[selectedKey] ?: selectedSeries?.id else selectedSeries?.id }
+    }
     val openMenu: (tv.own.owntv.core.database.entity.SeriesEntity, Int) -> Unit = { show, index -> contextSeries = show; contextSeriesId = show.id; contextSeriesIndex = index }
     val onShowFocus: (tv.own.owntv.core.database.entity.SeriesEntity) -> Unit = { show ->
         vm.onSeriesFocused(show)
@@ -598,7 +613,7 @@ private fun SeriesGrid(
         )
         .focusProperties {
             onEnter = {
-                val landed = (targetSeriesId != null && focusCurrentTitle()) || runCatching { firstItemFocus.requestFocus() }.getOrDefault(false)
+                val landed = (targetSeriesId.value != null && focusCurrentTitle()) || runCatching { firstItemFocus.requestFocus() }.getOrDefault(false)
                 // Landed on a title: stop the default entry, which would go on to the search field.
                 if (landed) cancelFocusChange()
             }
@@ -641,12 +656,12 @@ private fun SeriesGrid(
             val heroH = if (panelShares != null) maxHeight * (cinematicDetailsPct / 100f) else 464.mpx
             val toolTop = 122.mpx + heroH
             Box(Modifier.fillMaxSize().then(if (categoriesOpen) Modifier.graphicsLayer { alpha = 0.36f } else Modifier)) {
-                VodCinematicBackdrop(titleInfo?.backdropUrl, series = true, Modifier.align(Alignment.TopEnd))
+                VodTitleScope(titleInfo) { VodCinematicBackdrop(it?.backdropUrl, series = true, Modifier.align(Alignment.TopEnd)) }
                 VodHeader(
                     section = stringResource(R.string.common_nav_series), category = headerLabel, count = vodCount(true, count).takeUnless { sealed },
                     showChevron = true, modifier = Modifier.padding(start = fx(84), top = 52.mpx).width(fx(900)),
                 )
-                titleInfo?.let { VodHero(it, Modifier.padding(start = fx(84), top = 122.mpx).width(fx(1000)).height(heroH)) }
+                VodTitleScope(titleInfo) { info -> info?.let { VodHero(it, Modifier.padding(start = fx(84), top = 122.mpx).width(fx(1000)).height(heroH)) } }
                 Column(Modifier.padding(top = toolTop).fillMaxSize().then(paneModifier)) {
                     Row(
                         Modifier.padding(start = fx(68), end = fx(64)).fillMaxWidth()
@@ -689,6 +704,7 @@ private fun SeriesGrid(
                             ) {
                                 items(count = series.itemCount, key = series.itemKey { it.id }, contentType = series.itemContentType { "series" }) { index ->
                                     val show = series[index] ?: return@items
+                                    val isTarget by remember(show.id) { derivedStateOf { targetSeriesId.value == show.id } }
                                     StagePoster(
                                         title = show.name,
                                         rating = show.rating?.takeIf { it > 0 }?.let(::vodRating),
@@ -700,7 +716,7 @@ private fun SeriesGrid(
                                             .gridFocusTarget(
                                                 itemId = show.id, index = index,
                                                 contextId = contextSeriesId, contextFocus = contextFocus,
-                                                selectedId = targetSeriesId, selectedFocus = gridSelFocus,
+                                                selectedId = if (isTarget) show.id else null, selectedFocus = gridSelFocus,
                                                 firstItemFocus = firstItemFocus,
                                             )
                                             .onFocusChanged { if (it.isFocused) onShowFocus(show) }
@@ -807,6 +823,7 @@ private fun SeriesGrid(
                         ) {
                             items(count = series.itemCount, key = series.itemKey { it.id }, contentType = series.itemContentType { "series" }) { index ->
                                 val show = series[index] ?: return@items
+                                val isTarget by remember(show.id) { derivedStateOf { targetSeriesId.value == show.id } }
                                 VodListRow(
                                     title = show.name,
                                     line = vodLine(show.year, show.rating, null),
@@ -820,7 +837,7 @@ private fun SeriesGrid(
                                         .gridFocusTarget(
                                             itemId = show.id, index = index,
                                             contextId = contextSeriesId, contextFocus = contextFocus,
-                                            selectedId = targetSeriesId, selectedFocus = gridSelFocus,
+                                            selectedId = if (isTarget) show.id else null, selectedFocus = gridSelFocus,
                                             firstItemFocus = firstItemFocus,
                                         )
                                         .focusRequester(stepper.focus(index))
@@ -857,6 +874,7 @@ private fun SeriesGrid(
                         ) {
                             items(count = series.itemCount, key = series.itemKey { it.id }, contentType = series.itemContentType { "series" }) { index ->
                                 val show = series[index] ?: return@items
+                                val isTarget by remember(show.id) { derivedStateOf { targetSeriesId.value == show.id } }
                                 StagePoster(
                                     title = show.name,
                                     rating = show.rating?.takeIf { it > 0 }?.let(::vodRating),
@@ -869,7 +887,7 @@ private fun SeriesGrid(
                                         .gridFocusTarget(
                                             itemId = show.id, index = index,
                                             contextId = contextSeriesId, contextFocus = contextFocus,
-                                            selectedId = targetSeriesId, selectedFocus = gridSelFocus,
+                                            selectedId = if (isTarget) show.id else null, selectedFocus = gridSelFocus,
                                             firstItemFocus = firstItemFocus,
                                         )
                                         .onFocusChanged { if (it.isFocused) onShowFocus(show) }
@@ -883,15 +901,17 @@ private fun SeriesGrid(
                 }
             }
             if (cardShown) {
-                VodDetailsCard(
-                    info = titleInfo,
-                    hints = listOf(playHint, optionsHint),
-                    series = true,
-                    modifier = Modifier
-                        .padding(start = rightEdge - cardW, top = if (locked) 0.mpx else 118.mpx, bottom = if (locked) 0.mpx else 32.mpx)
-                        .width(cardW)
-                        .fillMaxHeight(),
-                )
+                VodTitleScope(titleInfo) { info ->
+                    VodDetailsCard(
+                        info = info,
+                        hints = listOf(playHint, optionsHint),
+                        series = true,
+                        modifier = Modifier
+                            .padding(start = rightEdge - cardW, top = if (locked) 0.mpx else 118.mpx, bottom = if (locked) 0.mpx else 32.mpx)
+                            .width(cardW)
+                            .fillMaxHeight(),
+                    )
+                }
             }
         }
 

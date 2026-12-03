@@ -24,6 +24,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -120,6 +121,15 @@ internal data class VodTitleInfo(
     val plot: String?,
     val cast: List<CastMember>,
 )
+
+/**
+ * Reads the title under the cursor in a scope of its own. It changes on every D-pad step: read here, it
+ * redraws only the hero, the backdrop or the details card, not the whole screen and its category list.
+ */
+@Composable
+internal fun VodTitleScope(info: State<VodTitleInfo?>, content: @Composable (VodTitleInfo?) -> Unit) {
+    content(info.value)
+}
 
 /** A rating as the design writes it: one decimal, in the user's number format ("8.4", "8,4"). */
 internal fun vodRating(rating: Double): String = String.format(Locale.getDefault(), "%.1f", rating)
@@ -595,23 +605,28 @@ internal fun vodCategoryEntries(
     series: Boolean,
 ): Pair<List<LiveCategoryEntry>, String> {
     val allLabel = if (series) R.string.content_category_all_series else R.string.content_category_all_movies
-    val entries = railItems.map { item ->
-        val label = item.displayLabel(allLabel)
-        val parsed = if (item.key is LiveKey.Folder || item.key is LiveKey.Custom) ProviderTags.parse(label) else null
-        LiveCategoryEntry(
-            item = item,
-            // No country heading here, so a group keeps its "UK|".
-            label = parsed?.let { ProviderTags.groupLabel(it, headingCountry = null) } ?: label,
-            name = parsed,
-            icon = when (item.key) {
-                LiveKey.Favorites -> OwnTVIcon.FAVORITE
-                LiveKey.History -> OwnTVIcon.HISTORY
-                LiveKey.All -> if (series) OwnTVIcon.SERIES else OwnTVIcon.MOVIES
-                else -> if (item.locked) OwnTVIcon.LOCK else null
-            },
-            count = if (item.sealed) null else counts[item.key],
-            mark = item.sourceId?.let(marks::get),
-        )
+    val labels = railItems.map { it.displayLabel(allLabel) }
+    // Parsing every name into name and tags is the costly part: it is redone only when the categories,
+    // their counts or marks change. The same list instance also lets the category column skip its redraw.
+    val entries = remember(railItems, labels, counts, marks, series) {
+        railItems.mapIndexed { i, item ->
+            val label = labels[i]
+            val parsed = if (item.key is LiveKey.Folder || item.key is LiveKey.Custom) ProviderTags.parse(label) else null
+            LiveCategoryEntry(
+                item = item,
+                // No country heading here, so a group keeps its "UK|".
+                label = parsed?.let { ProviderTags.groupLabel(it, headingCountry = null) } ?: label,
+                name = parsed,
+                icon = when (item.key) {
+                    LiveKey.Favorites -> OwnTVIcon.FAVORITE
+                    LiveKey.History -> OwnTVIcon.HISTORY
+                    LiveKey.All -> if (series) OwnTVIcon.SERIES else OwnTVIcon.MOVIES
+                    else -> if (item.locked) OwnTVIcon.LOCK else null
+                },
+                count = if (item.sealed) null else counts[item.key],
+                mark = item.sourceId?.let(marks::get),
+            )
+        }
     }
     return entries to stringResource(R.string.content_vod_providers).uppercase(androidx.compose.ui.text.intl.Locale.current.platformLocale)
 }
