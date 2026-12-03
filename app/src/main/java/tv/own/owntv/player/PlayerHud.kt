@@ -916,7 +916,7 @@ fun PlayerHud(
                 // The default protects the recording — a live programme is gone forever, a rewatch
                 // is not — and the user can overrule it in one press. The parenthetical on the first
                 // button is the whole point: nobody should stop a recording without being told.
-                val recordingConflict = rememberRecordingConflict(error)
+                val recordingConflict = rememberRecordingConflict(error, onRetry = { player.retry() })
                 Spacer(Modifier.height(18.dp))
                 if (recordingConflict != null) {
                     Text(

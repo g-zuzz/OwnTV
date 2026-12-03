@@ -3,6 +3,8 @@ package tv.own.owntv.player
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import org.koin.compose.koinInject
 import tv.own.owntv.core.recording.RecordingActivityTracker
@@ -11,7 +13,9 @@ import tv.own.owntv.core.database.dao.RecordingDao
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * What the player's failure screen should offer when a **recording** is why the picture stopped.
@@ -35,10 +39,13 @@ class RecordingConflict internal constructor(
  * really is a session limit.
  */
 @Composable
-fun rememberRecordingConflict(error: PlaybackFailure?): RecordingConflict? {
+fun rememberRecordingConflict(error: PlaybackFailure?, onRetry: () -> Unit): RecordingConflict? {
     val tracker: RecordingActivityTracker = koinInject()
     val manager: RecordingManager = koinInject()
     val recordingDao: RecordingDao = koinInject()
+    // Lives as long as the failure screen: closing the player drops a retry that is still waiting.
+    val screenScope = rememberCoroutineScope()
+    val retry by rememberUpdatedState(onRetry)
     val active by tracker.active.collectAsStateWithLifecycle()
     if (active.isEmpty() || error == null) return null
     if (!isSessionLimitFailure(error)) return null
@@ -46,15 +53,29 @@ fun rememberRecordingConflict(error: PlaybackFailure?): RecordingConflict? {
     val scope = remember { CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate) }
     val ids = active.keys.toList()
     return remember(ids) {
+        var retrying: kotlinx.coroutines.Job? = null
         RecordingConflict {
+            // A second press while the first is still on its way would retry twice.
+            if (retrying?.isActive == true) return@RecordingConflict
             // Stop every running recording, not merely the first: the user asked to watch, and
             // leaving a second one holding the connection would fail again for the same reason.
-            scope.launch {
+            val stopping = scope.launch {
                 ids.forEach { id -> recordingDao.getById(id)?.let { manager.stop(it) } }
+            }
+            // Then play again, once the recordings have let go of the stream (a recording leaves the
+            // tracker only after its connection is released). Without this the button stopped the
+            // recording and left the error up, asking for a second press of the plain Retry.
+            retrying = screenScope.launch {
+                stopping.join()
+                withTimeoutOrNull(RELEASE_WAIT_MS) { tracker.active.first { now -> ids.none { it in now } } }
+                retry()
             }
         }
     }
 }
+
+/** How long the retry waits for the stopped recordings to release the stream before trying anyway. */
+private const val RELEASE_WAIT_MS = 5_000L
 
 /**
  * Is this playback failure one a busy provider produces?
