@@ -30,8 +30,6 @@ class DeleteSubtitlesViewModel(
     private val _seriesCount = MutableStateFlow(0)
     val seriesCount: StateFlow<Int> = _seriesCount.asStateFlow()
 
-    init { refresh() }
-
     fun selectSection(section: Section) {
         _section.value = section
         reloadItems()
@@ -56,7 +54,11 @@ class DeleteSubtitlesViewModel(
         viewModelScope.launch { controller.deleteAllForType(Section.SERIES.mediaType); refresh() }
     }
 
-    private fun refresh() {
+    /**
+     * Re-reads the counts and the list. The screens call it each time they show: this model lives as
+     * long as the activity, and subtitles downloaded since its first load would otherwise never appear.
+     */
+    fun refresh() {
         viewModelScope.launch {
             _movieCount.value = controller.downloadsForType(Section.MOVIES.mediaType).size
             _seriesCount.value = controller.downloadsForType(Section.SERIES.mediaType).size

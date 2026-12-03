@@ -162,6 +162,8 @@ fun OpenSubtitlesAccountScreen(onBack: () -> Unit, modifier: Modifier = Modifier
         }
     }
     val deleteVm: DeleteSubtitlesViewModel = koinViewModel()
+    // Counted afresh each time this page shows, so subtitles downloaded since the last visit appear.
+    LaunchedEffect(deleteVm) { deleteVm.refresh() }
     val movieSubs by deleteVm.movieCount.collectAsStateWithLifecycle()
     val seriesSubs by deleteVm.seriesCount.collectAsStateWithLifecycle()
     val downloaded = movieSubs + seriesSubs
