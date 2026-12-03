@@ -1564,7 +1564,10 @@ class LiveViewModel(
     fun watchFromGuide(channel: ChannelEntity, channels: List<ChannelEntity>, key: LiveKey?) {
         if (channels.size > 1 && channels.any { it.id == channel.id }) {
             zapList.armFromBrowse(
-                channels = channels,
+                // The Guide's rows can run to tens of thousands; every other zap list is loaded at
+                // ZAP_LIST_LIMIT. Unbounded, each open of the in-player channel list asked for now-playing
+                // for all of them and overflowed the bounded now-playing cache, blanking the rows on screen.
+                channels = zapWindowAround(channels, channel.id, ZAP_LIST_LIMIT),
                 title = railItems.value.firstOrNull { it.key == key }?.title,
                 // Built-in rails (Favorites / History / All) carry no title — their labels are UI strings.
                 key = key,

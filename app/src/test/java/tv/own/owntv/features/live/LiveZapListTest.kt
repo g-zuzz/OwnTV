@@ -309,4 +309,18 @@ class LiveZapListTest {
         assertFalse(h.zap.canZap.value)
         h.stop()
     }
+
+    @Test
+    fun `a list handed over whole is cut to a window around the tuned channel`() {
+        val big = (1L..10L).map(::channel)
+        // Small enough: kept exactly as given.
+        assertEquals(big, zapWindowAround(big, channelId = 4, limit = 10))
+        // Centred on the channel where there is room either side.
+        assertEquals((3L..6L).toList(), zapWindowAround(big, channelId = 5, limit = 4).map { it.id })
+        // Pinned to the ends near the first and the last channel, never shorter than the limit.
+        assertEquals((1L..4L).toList(), zapWindowAround(big, channelId = 1, limit = 4).map { it.id })
+        assertEquals((7L..10L).toList(), zapWindowAround(big, channelId = 10, limit = 4).map { it.id })
+        // A channel that is not in the list falls back to the start rather than failing.
+        assertEquals((1L..4L).toList(), zapWindowAround(big, channelId = 99, limit = 4).map { it.id })
+    }
 }
