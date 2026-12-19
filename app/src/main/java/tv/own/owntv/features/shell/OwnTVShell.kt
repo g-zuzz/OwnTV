@@ -692,7 +692,14 @@ fun OwnTVShell(
         liveVm.onFullscreenExited() // no longer full-screen on ExoPlayer → let the preview re-take the engine
         player.stop()
         subtitleController.clear() // leaving the player drops the OpenSubtitles item context
-        if (selectedSection != MainSection.LIVE_TV) liveVm.clearLiveOnExo()
+        // Back into a screen whose preview takes the channel over keeps it playing, saved copy included:
+        // the pane shows it on without a restart, and going full screen again is a promotion. The TV
+        // Guide did this only through Live TV's Guide view; on its own it parked the copy and stopped the
+        // engine, so Back and the return each opened the channel again. With the TV Guide's own preview
+        // off nothing takes it over, so it stops there as before.
+        val paneTakesItOver = selectedSection == MainSection.LIVE_TV ||
+            (selectedSection == MainSection.EPG && epgVm.guidePreview.value)
+        if (!paneTakesItOver) liveVm.clearLiveOnExo()
         // Closing back into a guide: it focuses the channel that was playing (zapped-to included).
         epgVm.focusPlayingOnLoad = selectedSection == MainSection.EPG ||
             (selectedSection == MainSection.LIVE_TV && liveVm.liveView.value == tv.own.owntv.core.settings.SettingsRepository.LiveView.GUIDE)
