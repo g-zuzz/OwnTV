@@ -695,10 +695,15 @@ fun OwnTVShell(
         // Back into a screen whose preview takes the channel over keeps it playing, saved copy included:
         // the pane shows it on without a restart, and going full screen again is a promotion. The TV
         // Guide did this only through Live TV's Guide view; on its own it parked the copy and stopped the
-        // engine, so Back and the return each opened the channel again. With the TV Guide's own preview
-        // off nothing takes it over, so it stops there as before.
+        // engine, so Back and the return each opened the channel again. It is kept only when the TV
+        // Guide's pane is sure to take it over on return (and re-mute it): its own preview on, live preview
+        // on, and the pane armed (EpgScreen previews only then). A full screen opened without a pick there
+        // (Home's Continue, the channel the app reopened on) leaves the pane unarmed; when its channel is
+        // not in the guide's list, nothing would arm it, and the channel would play on unmuted with no
+        // picture, holding a connection. Those stop as before.
         val paneTakesItOver = selectedSection == MainSection.LIVE_TV ||
-            (selectedSection == MainSection.EPG && epgVm.guidePreview.value)
+            (selectedSection == MainSection.EPG && epgVm.guidePreview.value &&
+                liveVm.livePreviewEnabled.value && liveVm.previewArmed.value)
         if (!paneTakesItOver) liveVm.clearLiveOnExo()
         // Closing back into a guide: it focuses the channel that was playing (zapped-to included).
         epgVm.focusPlayingOnLoad = selectedSection == MainSection.EPG ||
