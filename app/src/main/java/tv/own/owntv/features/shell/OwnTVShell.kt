@@ -248,6 +248,8 @@ fun OwnTVShell(
     var homeEntry by remember { mutableStateOf<(() -> Boolean)?>(null) }
     // The guide's entry hook: the TV Guide, or Live TV in Guide view (null while Live TV shows its list).
     var guideEntry by remember { mutableStateOf<(() -> Boolean)?>(null) }
+    // Set by a guide (TV Guide or Live TV's Guide view) while it is on screen: watch its preview window's channel.
+    var guidePaneWatch by remember { mutableStateOf<(() -> Boolean)?>(null) }
     var vodEntry by remember { mutableStateOf<(() -> Boolean)?>(null) }
     var downloadsEntry by remember { mutableStateOf<(() -> Boolean)?>(null) }
     var filesEntry by remember { mutableStateOf<(() -> Boolean)?>(null) }
@@ -1137,6 +1139,9 @@ fun OwnTVShell(
     var shortcutLongFired by remember { mutableStateOf(false) }
     var shortcutHoldJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
     val longPressBackArmed = playerMode == PlayerMode.MINI && !showExit && !showAvatarPicker && !showPlaylistPicker
+    // Long-press Back on a guide whose preview window is playing: that channel full screen. The guide
+    // registers the hook only while it is on screen; the hook itself declines when nothing plays there.
+    val longPressBackWatches = playerMode == PlayerMode.NONE && guidePaneWatch != null && !showExit && !showAvatarPicker && !showPlaylistPicker
     // Media keys (the third way in) act on the docked window wherever focus is — but only if nothing nearer
     // claimed them first, which is why this is a bubbling handler: a focused browse list still gets its
     // CH+/CH− paging, and the full-screen HUD still owns zapping.
@@ -1162,12 +1167,13 @@ fun OwnTVShell(
                 if (e.key != Key.Back) return@onPreviewKeyEvent false
                 when (e.type) {
                     KeyEventType.KeyDown -> {
-                        if (longPressBackArmed && backHoldJob == null) {
+                        if ((longPressBackArmed || longPressBackWatches) && backHoldJob == null) {
                             backLongFired = false
+                            val watchesPane = !longPressBackArmed
                             backHoldJob = scope.launch {
                                 kotlinx.coroutines.delay(600)
-                                backLongFired = true
-                                toggleNowPlayingFocus()
+                                // Consumed only if it acted: a guide with nothing playing keeps the plain Back.
+                                backLongFired = if (watchesPane) guidePaneWatch?.invoke() == true else { toggleNowPlayingFocus(); true }
                             }
                         }
                         false
@@ -1525,6 +1531,7 @@ fun OwnTVShell(
                             previewEnabled = playerMode == PlayerMode.NONE,
                             liveMode = true,
                             onEntryHook = { guideEntry = it },
+                            onPaneWatchHook = { guidePaneWatch = it },
                             onListView = { liveVm.setLiveView(tv.own.owntv.core.settings.SettingsRepository.LiveView.LIST) },
                             restoreFocus = restoreFocus,
                             onRestored = { restoreFocus = false },
@@ -1637,6 +1644,7 @@ fun OwnTVShell(
                             onPlayCatchup = guidePlayCatchup,
                             previewEnabled = playerMode == PlayerMode.NONE,
                             onEntryHook = { guideEntry = it },
+                            onPaneWatchHook = { guidePaneWatch = it },
                             onAddEpg = { openEpgAdd = true; onSelectSection(MainSection.SETTINGS) },
                             restoreFocus = restoreFocus,
                             onRestored = { restoreFocus = false },

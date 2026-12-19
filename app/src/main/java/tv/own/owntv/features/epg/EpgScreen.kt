@@ -34,6 +34,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
@@ -203,6 +204,9 @@ fun EpgScreen(
     onListView: () -> Unit = {},
     /** How ▶ from the rail enters the guide: at the grid row focus was on (the rail's entry hook, as Home's). */
     onEntryHook: (((() -> Boolean)?) -> Unit)? = null,
+    /** Holding Back (the shell's long-press) watches the channel in the preview window full screen. The
+     *  hook answers false when the window has nothing playing or a guide menu is open. */
+    onPaneWatchHook: (((() -> Boolean)?) -> Unit)? = null,
 ) {
     val vm: EpgViewModel = koinViewModel()
     // Live TV's view model: its preview player (no second decoder), its category list and playlist marks.
@@ -414,6 +418,8 @@ fun EpgScreen(
     var sheetOpen by remember { mutableStateOf(false) }
     var sheetHadFocus by remember { mutableStateOf(false) }
     var searchOpen by remember { mutableStateOf(false) }
+    // The search field itself holds focus (typing, or about to leave it with Back): hold Back is its, not the pane's.
+    var searchFieldFocused by remember { mutableStateOf(false) }
     // The field reports "not focused" when it first attaches; it only closes after it has had focus (playbook 10).
     var searchHadFocus by remember { mutableStateOf(false) }
     // Where focus goes back to when an overlay closes: the control or button that opened it.
@@ -495,6 +501,16 @@ fun EpgScreen(
                 runCatching { rowFocus(focusedRow.coerceIn(0, state.channels.size - 1)).requestFocus() }.getOrDefault(false)
         }
         onDispose { onEntryHook?.invoke(null) }
+    }
+    // Hold Back: the channel playing in the preview window goes full screen, as OK on its row does, so
+    // browsing the guide never costs the way back to what was on. Not over the guide's own menus.
+    val paneWatchChannel by rememberUpdatedState(
+        paneChannel?.takeIf { effectivePreview && previewArmed && !anyOverlay && !sheetOpen && !searchFieldFocused },
+    )
+    val watchNow by rememberUpdatedState(watch)
+    DisposableEffect(onPaneWatchHook) {
+        onPaneWatchHook?.invoke { paneWatchChannel?.let { watchNow(it); true } ?: false }
+        onDispose { onPaneWatchHook?.invoke(null) }
     }
 
     BackHandler(enabled = sheetOpen) { sheetOpen = false; runCatching { categoryTool.requestFocus() } }
@@ -591,11 +607,14 @@ fun EpgScreen(
                 modifier = Modifier.focusRequester(orderTool),
             )
             if (searchOpen || query.isNotEmpty()) {
+                // A field removed while focused reports no focus change; never leave hold Back switched off.
+                DisposableEffect(Unit) { onDispose { searchFieldFocused = false } }
                 StageSearchField(
                     query = query, onQueryChange = vm::setQuery,
                     placeholder = stringResource(R.string.content_epg_search_hint).trimEnd('…'),
                     modifier = Modifier.width(360.mpx).focusRequester(searchFocus)
                         .onFocusChanged {
+                            searchFieldFocused = it.hasFocus
                             if (it.hasFocus) searchHadFocus = true
                             else if (searchHadFocus && query.isEmpty()) { searchHadFocus = false; searchOpen = false }
                         },
